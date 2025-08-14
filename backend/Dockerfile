@@ -13,6 +13,11 @@ RUN apt-get update \
         gcc \
         g++ \
         libpq-dev \
+        build-essential \
+        tesseract-ocr \
+        libtesseract-dev \
+        poppler-utils \
+        libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Create necessary directories with proper permissions
@@ -21,13 +26,16 @@ RUN mkdir -p /app/logs /app/media /app/static && \
 
 # Install Python dependencies
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt && \
+    python -m spacy download en_core_web_lg || true
 
 # Copy project
 COPY . .
 
-# Collect static files
-# RUN python manage.py collectstatic --noinput || true
+ENV DJANGO_SETTINGS_MODULE=manager_backend.settings
+
+# Collect static assets at build time
+RUN python manage.py collectstatic --noinput || true
 
 # Expose port
 EXPOSE 8000

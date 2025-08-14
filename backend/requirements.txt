@@ -1,38 +1,39 @@
-# Core Django dependencies
-Django
+django
 djangorestframework
 djangorestframework-simplejwt
 django-cors-headers
-python-dotenv
-gunicorn
-whitenoise==6.6.0
+whitenoise
 
-# AI and ML dependencies
-openai
-tiktoken
-
-# Vector database
-qdrant-client
-
-# Document processing
-PyPDF2
-python-docx
-
-# Database (for PostgreSQL)
+# Database
 psycopg2-binary
 
-# Multi-embedding support
-torch
-transformers
-tokenizers
-safetensors
+# Task queue
+celery
+redis
 
-# HTTP and networking
-requests
+# Vector DB
+qdrant-client
+
+# Config & validation
+python-dotenv
+pydantic
+
+# Tokenization
+tiktoken
+
+# NLP / parsing
+spacy
+pypdf
+pdfminer.six
+python-docx
+unstructured[all-docs]
+pytesseract
+pillow
+python-magic
+
+# OpenAI & HTTP
+openai
 httpx
 
-# Utilities
-numpy
-pandas
-Pillow
-tqdm
+# Server
+gunicorn

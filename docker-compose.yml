@@ -1,7 +1,22 @@
-version: '3.9'
-
 services:
-  # Vector Database for RAG functionality
+  postgres:
+    image: postgres:15
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aimanager}
+      POSTGRES_USER: ${POSTGRES_USER:-aimanager}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aimanager}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    restart: always
+    ports:
+      - "6379:6379"
+
   qdrant:
     image: qdrant/qdrant:latest
     restart: always
@@ -10,50 +25,65 @@ services:
       - '6334:6334'
     volumes:
       - qdrant_data:/qdrant/storage
-    environment:
-      - QDRANT__SERVICE__HTTP_PORT=6333
-      - QDRANT__SERVICE__GRPC_PORT=6334
 
-  # Django Backend API
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     restart: always
+    command: sh -c "python manage.py migrate --noinput && gunicorn manager_backend.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 300"
     ports:
       - '8000:8000'
     volumes:
       - ./backend:/app
-      - backend_data:/app/media
+      - backend_media:/app/media
     env_file:
       - ./backend/.env
     environment:
-      - QDRANT_URL=http://qdrant:6333
-      - DEBUG=True
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      QDRANT_URL: http://qdrant:6333
+      REDIS_URL: redis://redis:6379/0
     depends_on:
+      - postgres
+      - redis
       - qdrant
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py runserver 0.0.0.0:8000"
 
-  # Streamlit Frontend
-  frontend:
+  worker:
     build:
-      context: ./st_frontend
+      context: ./backend
       dockerfile: Dockerfile
     restart: always
-    ports:
-      - '8501:8501'
+    command: celery -A manager_backend.celery_app worker -l info
     volumes:
-      - ./st_frontend:/app
+      - ./backend:/app
     env_file:
       - ./backend/.env
     environment:
-      - BACKEND_URL=http://backend:8000
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      QDRANT_URL: http://qdrant:6333
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       - backend
-    command: streamlit run main.py --server.port 8501 --server.address 0.0.0.0
+      - redis
+
+  beat:
+    build:
+      context: ./backend
+    restart: always
+    command: celery -A manager_backend.celery_app beat -l info
+    volumes:
+      - ./backend:/app
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - backend
+      - redis
 
 volumes:
+  postgres_data:
   qdrant_data:
-  backend_data: 
+  backend_media:
