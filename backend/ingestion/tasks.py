@@ -1,165 +1,108 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from celery import shared_task
 from django.db import transaction
 from django.conf import settings
 
+from docs.models import Document, VectorStoreBinding
 from common.openai_utils import OpenAIClient
-from ingestion.parsers import parse_any
-from ingestion.chunker import chunk_text
-from ingestion.nlp import extract_entities
-from retrieval.qdrant_wrapper import ensure_collection, upsert_points
-from kb_global.models import GlobalKnowledgeDocument, GlobalKnowledgeChunk
-from kb_personal.models import PersonalKnowledgeDocument, PersonalKnowledgeChunk
 
 
-def _embed_and_upsert(
-    chunks: List[Dict[str, Any]],
-    payload_base: Dict[str, Any],
-    collection: str,
-) -> Dict[int, str]:
-    client = OpenAIClient()
-    # Filter empty/whitespace chunks to avoid zero-length embeddings
-    filtered = [c for c in chunks if c.get("text", "").strip()]
-    if not filtered:
-        return {}
-    vectors = client.embed([c["text"] for c in filtered])
-    ensure_collection(collection, vector_size=len(vectors[0]) if vectors else 1536)
-    ids = [str(uuid.uuid4()) for _ in filtered]
-    payloads = []
-    for cid, c in zip(ids, filtered):
-        payload = {
-            **payload_base,
-            **(c.get("metadata") or {}),
-            "chunk_index": c["index"],
-            "start": c["start_offset"],
-            "end": c["end_offset"],
-            "chunk": c["text"],
-        }
-        payloads.append(payload)
-    upsert_points(collection=collection, vectors=vectors, payloads=payloads, ids=ids)
-    # Return mapping from chunk_index -> vector_id
-    return {c["index"]: cid for cid, c in zip(ids, filtered)}
+def _sha256(data: bytes) -> str:
+	sha = hashlib.sha256()
+	sha.update(data)
+	return sha.hexdigest()
 
 
-@shared_task(bind=True)
-def ingest_global(self, file_bytes: bytes = b"", text: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, filename: Optional[str] = None) -> str:
-    metadata = metadata or {}
-    if not text:
-        parsed, _ = parse_any(file_bytes, content_type or "", filename)
-    else:
-        parsed = text
-
-    with transaction.atomic():
-        doc = GlobalKnowledgeDocument.objects.create(
-            title=metadata.get("title", filename or "Untitled"),
-            content=parsed,
-            source=metadata.get("source", "upload"),
-            tags=metadata.get("tags", []),
-            metadata={k: v for k, v in metadata.items() if k not in {"title", "source", "tags"}},
-        )
-
-        ents = extract_entities(parsed)
-        doc.metadata = {**doc.metadata, "entities": ents}
-        doc.save(update_fields=["metadata"])
-
-        chunks = chunk_text(parsed)
-        # Skip if no meaningful chunks
-        if not any(c.get("text", "").strip() for c in chunks):
-            return str(doc.id)
-        chunk_records: List[GlobalKnowledgeChunk] = []
-        for c in chunks:
-            chunk_records.append(
-                GlobalKnowledgeChunk(
-                    document=doc,
-                    chunk_index=c["index"],
-                    text=c["text"],
-                    start_offset=c["start_offset"],
-                    end_offset=c["end_offset"],
-                    metadata={"entities": []},
-                )
-            )
-        GlobalKnowledgeChunk.objects.bulk_create(chunk_records, batch_size=500)
-
-    payload_base = {
-        "doc_id": str(doc.id),
-        "scope": "global",
-        "tags": doc.tags,
-        "source": doc.source,
-    }
-    index_to_vid = _embed_and_upsert(chunks, payload_base, collection=getattr(settings, "QDRANT_GLOBAL_COLLECTION", "global_kb"))
-
-    # persist vector ids aligned by chunk_index
-    if index_to_vid:
-        for ch in doc.chunks.all():
-            vid = index_to_vid.get(ch.chunk_index)
-            if vid:
-                ch.vector_id = vid
-                ch.save(update_fields=["vector_id"])
-
-    return str(doc.id)
+def _ensure_store_ids(client: OpenAIClient, owner_id: Optional[str], scope: str) -> str:
+	if scope == Document.SCOPE_GLOBAL:
+		store_id = settings.OPENAI_VECTORSTORE_GLOBAL_ID
+		if not store_id:
+			store_id = client.ensure_vector_store(name="global_kb")
+			# persist in settings and DB binding for durability
+			settings.OPENAI_VECTORSTORE_GLOBAL_ID = store_id
+			VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_GLOBAL, owner=None, defaults={"vector_store_id": store_id})
+		return store_id
+	else:
+		name = f"artist_{owner_id}"
+		vsid = client.ensure_vector_store(name=name)
+		VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=owner_id, defaults={"vector_store_id": vsid})
+		return vsid
 
 
-@shared_task(bind=True)
-def ingest_personal(self, artist_id: str, file_bytes: bytes = b"", text: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, filename: Optional[str] = None) -> str:
-    metadata = metadata or {}
-    if not text:
-        parsed, _ = parse_any(file_bytes, content_type or "", filename)
-    else:
-        parsed = text
+@shared_task
+def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, filename: Optional[str] = None, tags: Optional[List[str]] = None, document_id: Optional[str] = None) -> str:
+	client = OpenAIClient()
+	with transaction.atomic():
+		if document_id:
+			doc = Document.objects.select_for_update().get(id=document_id)
+		else:
+			sha = _sha256(file_bytes)
+			doc = Document.objects.create(
+				title=filename or "document",
+				owner=None,
+				scope=Document.SCOPE_GLOBAL,
+				mime_type=content_type or "application/octet-stream",
+				size_bytes=len(file_bytes),
+				sha256=sha,
+				tags=tags or [],
+				metadata=metadata or {},
+				status=Document.STATUS_UPLOADED,
+			)
+		store_id = _ensure_store_ids(client, None, Document.SCOPE_GLOBAL)
+		if file_bytes:
+			file_id = client.upload_file(filename or f"doc_{doc.id}.bin", file_bytes)
+			client.attach_files_to_store(store_id, [file_id])
+			doc.openai_file_id = file_id
+		doc.openai_vector_store_id = store_id
+		doc.status = Document.STATUS_INDEXED
+		doc.save(update_fields=["openai_file_id", "openai_vector_store_id", "status", "updated_at"])
+	return str(doc.id)
 
-    with transaction.atomic():
-        doc = PersonalKnowledgeDocument.objects.create(
-            artist_id=artist_id,
-            title=metadata.get("title", filename or "Untitled"),
-            content=parsed,
-            source=metadata.get("source", "upload"),
-            tags=metadata.get("tags", []),
-            confidentiality=metadata.get("confidentiality", "private"),
-            metadata={k: v for k, v in metadata.items() if k not in {"title", "source", "tags", "confidentiality"}},
-        )
 
-        ents = extract_entities(parsed)
-        doc.metadata = {**doc.metadata, "entities": ents}
-        doc.save(update_fields=["metadata"])
+@shared_task
+def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, filename: Optional[str] = None, tags: Optional[List[str]] = None, document_id: Optional[str] = None) -> str:
+	client = OpenAIClient()
+	with transaction.atomic():
+		if document_id:
+			doc = Document.objects.select_for_update().get(id=document_id)
+		else:
+			sha = _sha256(file_bytes)
+			doc = Document.objects.create(
+				title=filename or "document",
+				owner_id=artist_id,
+				scope=Document.SCOPE_PERSONAL,
+				mime_type=content_type or "application/octet-stream",
+				size_bytes=len(file_bytes),
+				sha256=sha,
+				tags=tags or [],
+				metadata=metadata or {},
+				status=Document.STATUS_UPLOADED,
+			)
+		store_id = _ensure_store_ids(client, artist_id, Document.SCOPE_PERSONAL)
+		if file_bytes:
+			file_id = client.upload_file(filename or f"doc_{doc.id}.bin", file_bytes)
+			client.attach_files_to_store(store_id, [file_id])
+			doc.openai_file_id = file_id
+		doc.openai_vector_store_id = store_id
+		doc.status = Document.STATUS_INDEXED
+		doc.save(update_fields=["openai_file_id", "openai_vector_store_id", "status", "updated_at"])
+	return str(doc.id)
 
-        chunks = chunk_text(parsed)
-        if not any(c.get("text", "").strip() for c in chunks):
-            return str(doc.id)
-        chunk_records: List[PersonalKnowledgeChunk] = []
-        for c in chunks:
-            chunk_records.append(
-                PersonalKnowledgeChunk(
-                    document=doc,
-                    chunk_index=c["index"],
-                    text=c["text"],
-                    start_offset=c["start_offset"],
-                    end_offset=c["end_offset"],
-                    metadata={"entities": []},
-                )
-            )
-        PersonalKnowledgeChunk.objects.bulk_create(chunk_records, batch_size=500)
 
-    payload_base = {
-        "doc_id": str(doc.id),
-        "artist_id": artist_id,
-        "scope": "personal",
-        "tags": doc.tags,
-        "source": doc.source,
-        "confidentiality": doc.confidentiality,
-    }
-    index_to_vid = _embed_and_upsert(chunks, payload_base, collection=getattr(settings, "QDRANT_PERSONAL_COLLECTION", "personal_kb"))
-
-    if index_to_vid:
-        for ch in doc.chunks.all():
-            vid = index_to_vid.get(ch.chunk_index)
-            if vid:
-                ch.vector_id = vid
-                ch.save(update_fields=["vector_id"])
-
-    return str(doc.id)
+@shared_task
+def delete_document_remote(document_id: str) -> None:
+	client = OpenAIClient()
+	try:
+		doc = Document.objects.get(id=document_id)
+	except Document.DoesNotExist:
+		return
+	if doc.openai_vector_store_id and doc.openai_file_id:
+		client.detach_file_from_store(doc.openai_vector_store_id, doc.openai_file_id)
+		client.delete_file(doc.openai_file_id)
 
 

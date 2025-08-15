@@ -15,90 +15,141 @@ from memory.models import MemoryEntry, MemoryType
 ALPHA = float(getattr(settings, "MEMORY_ALPHA", 0.5))
 BETA = float(getattr(settings, "MEMORY_BETA", 0.3))
 GAMMA = float(getattr(settings, "MEMORY_GAMMA", 0.2))
+SHORT_TERM_LIMIT = int(getattr(settings, "MEMORY_SHORT_TERM_LIMIT", 8))
+SHORT_TERM_CHAR_BUDGET = int(getattr(settings, "MEMORY_SHORT_TERM_CHAR_BUDGET", 4000))
 
 
 def _cosine(a: List[float], b: List[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    import numpy as np  # lightweight and already in reqs? If not, fallback
-    try:
-        va = np.array(a, dtype=float)
-        vb = np.array(b, dtype=float)
-        denom = (np.linalg.norm(va) * np.linalg.norm(vb)) or 1.0
-        return float(np.dot(va, vb) / denom)
-    except Exception:
-        # simple manual
-        dot = sum(x*y for x, y in zip(a, b))
-        na = math.sqrt(sum(x*x for x in a)) or 1.0
-        nb = math.sqrt(sum(y*y for y in b)) or 1.0
-        return float(dot / (na * nb))
+	if not a or not b or len(a) != len(b):
+		return 0.0
+	import numpy as np  # optional; fallback below
+	try:
+		va = np.array(a, dtype=float)
+		vb = np.array(b, dtype=float)
+		denom = (np.linalg.norm(va) * np.linalg.norm(vb)) or 1.0
+		return float(np.dot(va, vb) / denom)
+	except Exception:
+		# simple manual
+		dot = sum(x*y for x, y in zip(a, b))
+		na = math.sqrt(sum(x*x for x in a)) or 1.0
+		nb = math.sqrt(sum(y*y for y in b)) or 1.0
+		return float(dot / (na * nb))
+
+
+def summarize_texts_snippet(texts: List[str]) -> str:
+	client = OpenAIClient()
+	joined = "\n".join(f"- {t}" for t in texts)
+	prompt = (
+		"Summarize the following conversation snippets into 2-4 sentences.\n\n" + joined
+	)
+	return client.generate(
+		system_prompt="You produce brief, faithful session summaries.",
+		user_prompt=prompt,
+	).strip()
 
 
 def summarize_session(raw_query: str, evidence_texts: List[str], answer_text: str) -> str:
-    client = OpenAIClient()
-    prompt = (
-        "Summarize this session into 2-4 concise sentences capturing key decisions, constraints, and next steps.\n\n"
-        f"User Query: {raw_query}\n\n"
-        f"Evidence Used: \n- " + "\n- ".join(evidence_texts[:5]) + "\n\n"
-        f"Assistant Answer: {answer_text[:1500]}\n"
-    )
-    text = client.generate(
-        system_prompt="You produce brief, faithful session summaries.",
-        user_prompt=prompt,
-    )
-    return text.strip()
+	client = OpenAIClient()
+	prompt = (
+		"Summarize this session into 2-4 concise sentences capturing key decisions, constraints, and next steps.\n\n"
+		f"User Query: {raw_query}\n\n"
+		f"Evidence Used: \n- " + "\n- ".join(evidence_texts[:5]) + "\n\n"
+		f"Assistant Answer: {answer_text[:1500]}\n"
+	)
+	text = client.generate(
+		system_prompt="You produce brief, faithful session summaries.",
+		user_prompt=prompt,
+	)
+	return text.strip()
 
 
 def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
-    client = OpenAIClient()
-    vec = client.embed(mem.content)[0]
-    mem.embedding_vector = vec
-    mem.save(update_fields=["embedding_vector"])
-    return vec
+	client = OpenAIClient()
+	vec = client.embed(mem.content)[0]
+	mem.embedding_vector = vec
+	mem.save(update_fields=["embedding_vector"])
+	return vec
 
 
 def _score_salience(mem: MemoryEntry) -> float:
-    now = datetime.now(timezone.utc)
-    age_days = max(0.0, (now - mem.created_at).total_seconds() / 86400.0)
-    recency = 1.0 / (1.0 + age_days)  # 0..1
-    freq = float(mem.metadata.get("frequency", 0))
-    frequency = min(1.0, freq / 10.0)
-    explicit = float(mem.metadata.get("explicit_importance", 0.0))  # 0..1 expected
-    return ALPHA * recency + BETA * frequency + GAMMA * explicit
+	now = datetime.now(timezone.utc)
+	age_days = max(0.0, (now - mem.created_at).total_seconds() / 86400.0)
+	recency = 1.0 / (1.0 + age_days)  # 0..1
+	freq = float(mem.metadata.get("frequency", 0))
+	frequency = min(1.0, freq / 10.0)
+	explicit = float(mem.metadata.get("explicit_importance", 0.0))  # 0..1 expected
+	return ALPHA * recency + BETA * frequency + GAMMA * explicit
 
 
 def update_salience(mem: MemoryEntry) -> float:
-    score = _score_salience(mem)
-    mem.salience_score = score
-    mem.save(update_fields=["salience_score"])
-    return score
+	score = _score_salience(mem)
+	mem.salience_score = score
+	mem.save(update_fields=["salience_score"])
+	return score
+
+
+def touch_frequency(mem: MemoryEntry) -> None:
+	meta = dict(mem.metadata or {})
+	meta["frequency"] = int(meta.get("frequency", 0)) + 1
+	mem.metadata = meta
+	mem.save(update_fields=["metadata"])
+	update_salience(mem)
 
 
 def get_relevant(artist_id: str, query: str, top_m: int = 3) -> List[Dict[str, Any]]:
-    client = OpenAIClient()
-    qvec = client.embed(query)[0]
-    candidates = MemoryEntry.objects.filter(artist_id=artist_id).only("id", "content", "embedding_vector", "salience_score").order_by("-salience_score")[:200]
-    scored: List[Tuple[float, Dict[str, Any]]] = []
-    for m in candidates:
-        vec = m.embedding_vector or compute_embedding_for_memory(m)
-        sim = _cosine(qvec, vec)
-        combo = 0.7 * sim + 0.3 * (m.salience_score or 0.0)
-        scored.append((combo, {"id": str(m.id), "text": m.content, "score": combo}))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [s[1] for s in scored[:top_m]]
+	client = OpenAIClient()
+	qvec = client.embed(query)[0]
+	candidates = MemoryEntry.objects.filter(artist_id=artist_id).only("id", "content", "embedding_vector", "salience_score", "type").order_by("-salience_score", "-created_at")[:200]
+	scored: List[Tuple[float, Dict[str, Any]]] = []
+	for m in candidates:
+		vec = m.embedding_vector or compute_embedding_for_memory(m)
+		sim = _cosine(qvec, vec)
+		boost = 0.1 if m.type == MemoryType.SHORT_TERM else 0.0
+		combo = 0.7 * sim + 0.3 * (m.salience_score or 0.0) + boost
+		scored.append((combo, {"id": str(m.id), "text": m.content, "score": combo}))
+	scored.sort(key=lambda x: x[0], reverse=True)
+	return [s[1] for s in scored[:top_m]]
 
 
 def persist_episodic_after_answer(artist_id: str, raw_query: str, evidence_texts: List[str], answer_text: str) -> MemoryEntry:
-    summary = summarize_session(raw_query, evidence_texts, answer_text)
-    with transaction.atomic():
-        mem = MemoryEntry.objects.create(
-            artist_id=artist_id,
-            type=MemoryType.EPISODIC,
-            content=summary,
-            metadata={"frequency": 1},
-        )
-        compute_embedding_for_memory(mem)
-        update_salience(mem)
-    return mem
+	summary = summarize_session(raw_query, evidence_texts, answer_text)
+	with transaction.atomic():
+		mem = MemoryEntry.objects.create(
+			artist_id=artist_id,
+			type=MemoryType.EPISODIC,
+			content=summary,
+			metadata={"frequency": 1},
+		)
+		compute_embedding_for_memory(mem)
+		update_salience(mem)
+	return mem
+
+
+def persist_short_term_and_rollup(artist_id: str, query: str, answer_text: str) -> None:
+	# Create a short-term memory for this turn
+	st = MemoryEntry.objects.create(
+		artist_id=artist_id,
+		type=MemoryType.SHORT_TERM,
+		content=f"Q: {query}\nA: {answer_text[:1200]}",
+		metadata={"frequency": 1},
+	)
+	compute_embedding_for_memory(st)
+	update_salience(st)
+	# Roll up if exceeding caps
+	short_terms = list(MemoryEntry.objects.filter(artist_id=artist_id, type=MemoryType.SHORT_TERM).order_by("-created_at"))
+	if len(short_terms) > SHORT_TERM_LIMIT or sum(len(s.content) for s in short_terms) > SHORT_TERM_CHAR_BUDGET:
+		old = short_terms[SHORT_TERM_LIMIT:]
+		if old:
+			summary = summarize_texts_snippet([o.content for o in old])
+			mem = MemoryEntry.objects.create(
+				artist_id=artist_id,
+				type=MemoryType.EPISODIC,
+				content=summary,
+				metadata={"frequency": 1},
+			)
+			compute_embedding_for_memory(mem)
+			update_salience(mem)
+			# delete old rolled-up shorts
+			MemoryEntry.objects.filter(id__in=[o.id for o in old]).delete()
 
 

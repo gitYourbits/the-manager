@@ -1,51 +1,38 @@
-# Python
+# Byte-compiled / cache
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+.pytest_cache/
+.mypy_cache/
 
-# Virtual environments
+# Python envs
+.venv/
 venv/
-env/
-ENV/
 
-# Django
-*.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-media/
+# Local env files
+.env
+.env.*
+*.env
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Git
+# VCS
 .git/
 .gitignore
 
-# Docker
-Dockerfile
-.dockerignore 
+# Build artifacts
+build/
+dist/
+.eggs/
+*.egg-info/
+
+# App runtime data
+media/
+logs/
+static/
+staticfiles/
+celerybeat-schedule
+
+# Local DBs
+db.sqlite3
+
+# OS junk
+.DS_Store
+Thumbs.db 

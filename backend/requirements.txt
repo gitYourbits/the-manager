@@ -11,8 +11,7 @@ psycopg2-binary
 celery
 redis
 
-# Vector DB
-qdrant-client
+# Vector store handled by OpenAI (no external client needed)
 
 # Config & validation
 python-dotenv
@@ -26,9 +25,8 @@ spacy
 pypdf
 pdfminer.six
 python-docx
-unstructured[all-docs]
-pytesseract
-pillow
+unstructured[docx,pdf]
+Pillow
 python-magic
 
 # OpenAI & HTTP

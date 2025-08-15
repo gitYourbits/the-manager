@@ -1,28 +1,25 @@
 from django.urls import path
-from .views import health, upload_global, upload_personal, run_query
+from .views import health, docs_upload, docs_list, docs_delete, docs_reindex, run_query
 from rest_framework.routers import DefaultRouter
 from memory.views import MemoryViewSet
 from accounts.views import RegisterView, LoginView, MeView
 from accounts.views import PersonaView
-from kb_personal.views import PersonalKBListView
 
 urlpatterns = [
-    path('health/', health, name='api-health'),
-    path('upload/global/', upload_global, name='upload-global'),
-    path('upload/personal/', upload_personal, name='upload-personal'),
-    # KB aliases matching spec
-    path('kb/global/ingest', upload_global, name='kb-global-ingest'),
-    path('kb/personal/ingest', upload_personal, name='kb-personal-ingest'),
-    # Auth
-    path('auth/register', RegisterView.as_view(), name='auth-register'),
-    path('auth/login', LoginView.as_view(), name='auth-login'),
-    path('auth/me', MeView.as_view(), name='auth-me'),
-    # Persona
-    path('persona', PersonaView.as_view(), name='persona'),
-    # KB list
-    path('kb/personal/list', PersonalKBListView.as_view(), name='kb-personal-list'),
-    # Query
-    path('query/run', run_query, name='query-run'),
+	path('health/', health, name='api-health'),
+	# Auth
+	path('auth/register', RegisterView.as_view(), name='auth-register'),
+	path('auth/login', LoginView.as_view(), name='auth-login'),
+	path('auth/me', MeView.as_view(), name='auth-me'),
+	# Persona
+	path('persona', PersonaView.as_view(), name='persona'),
+	# Docs CRUD
+	path('docs/upload', docs_upload, name='docs-upload'),
+	path('docs', docs_list, name='docs-list'),
+	path('docs/reindex/<uuid:doc_id>', docs_reindex, name='docs-reindex'),
+	path('docs/<uuid:doc_id>', docs_delete, name='docs-delete'),
+	# Query
+	path('query/run', run_query, name='query-run'),
 ]
 
 router = DefaultRouter()

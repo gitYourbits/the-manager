@@ -1,43 +1,64 @@
 from __future__ import annotations
 
-from typing import Optional
-import json
-import logging
+from typing import Dict, List
 
 from common.openai_utils import OpenAIClient
 
-logger = logging.getLogger(__name__)
+
+def rewrite_query(raw: str) -> str:
+	client = OpenAIClient()
+	prompt = (
+		"Rewrite the user query into a canonical, specific version with clarified nouns and context where reasonable. Keep it brief.\n\n"
+		f"Query: {raw}"
+	)
+	out = client.generate(
+		system_prompt="You rewrite queries into precise canonical form.",
+		user_prompt=prompt,
+	)
+	return out.strip() or raw
 
 
-def rewrite_query(query: str) -> str:
-    """Canonicalize a user query using LLM. Falls back to input on error."""
-    client = OpenAIClient()
-    schema = {
-        "name": "rewrite_schema",
-        "schema": {
-            "type": "object",
-            "properties": {
-                "canonical_query": {"type": "string"}
-            },
-            "required": ["canonical_query"],
-            "additionalProperties": False,
-        },
-        "strict": True,
-    }
-    try:
-        raw = client.generate(
-            system_prompt=(
-                "Rewrite the user query into a concise, self-contained canonical form that preserves intent. "
-                "Return JSON only per schema."
-            ),
-            user_prompt=query,
-            json_schema=schema,
-        )
-        data = json.loads(raw)
-        cq = str(data.get("canonical_query", "")).strip()
-        return cq or query
-    except Exception as exc:  # pragma: no cover - resiliency
-        logger.warning("rewrite_query fallback due to error: %s", exc)
-        return query
+def extract_slots(raw: str) -> Dict[str, str]:
+	client = OpenAIClient()
+	schema = {
+		"name": "slot_schema",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"goal": {"type": "string"},
+				"timeframe": {"type": "string"},
+				"budget": {"type": "string"},
+				"platform": {"type": "string"},
+				"constraints": {"type": "string"},
+			},
+			"required": [],
+			"additionalProperties": False,
+		},
+		"strict": True,
+	}
+	resp = client.generate(
+		system_prompt="Extract slots as JSON; omit fields you cannot infer.",
+		user_prompt=f"Query: {raw}",
+		json_schema=schema,
+	)
+	try:
+		import json
+		return json.loads(resp)
+	except Exception:
+		return {}
+
+
+def decompose_subqueries(canonical: str) -> List[str]:
+	client = OpenAIClient()
+	prompt = (
+		"Produce 3-6 short subqueries that, if answered, would improve recall and precision for the canonical query."
+		" Return one per line."
+	)
+	out = client.generate(
+		system_prompt="You are great at query decomposition.",
+		user_prompt=f"Canonical: {canonical}\nSubqueries:",
+	)
+	lines = [l.strip("- ") for l in out.splitlines() if l.strip()]
+	return lines[:6]
 
 

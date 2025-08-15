@@ -4,76 +4,101 @@ import json
 import time
 from typing import Any, Dict, List
 
+from django.conf import settings
 from django.db import transaction
 
 from orchestrator.intent import classify_intent
 from orchestrator.rewrite import rewrite_query
 from orchestrator.persona import build_system_prompt
-from retrieval.search_service import search as blended_search
 from common.openai_utils import OpenAIClient
 from retrieval.models import RetrievalLog
 from memory.models import MemoryEntry
+from docs.models import Document
+from accounts.models import User
+from orchestrator.agentic import self_grade, heal_answer
 
 
 def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    # Simple heuristic: most recent, high-salience memories
-    qs = MemoryEntry.objects.filter(artist_id=artist_id).order_by("-salience_score", "-created_at")[:limit]
-    return [{"id": str(m.id), "text": m.content, "salience": m.salience_score} for m in qs]
+	qs = MemoryEntry.objects.filter(artist_id=artist_id).order_by("-salience_score", "-created_at")[:limit]
+	return [{"id": str(m.id), "text": m.content, "salience": m.salience_score} for m in qs]
 
 
-def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended") -> Dict[str, Any]:
-    t0 = time.time()
-    intent = classify_intent(raw_query)
-    canonical = rewrite_query(raw_query)
+def _ensure_personal_store_id(artist_id: str) -> str:
+	client = OpenAIClient()
+	try:
+		user = User.objects.get(id=artist_id)
+		if user.openai_vector_store_id:
+			return user.openai_vector_store_id
+		vsid = client.ensure_vector_store(name=f"artist_{artist_id}")
+		user.openai_vector_store_id = vsid
+		user.save(update_fields=["openai_vector_store_id"])
+		return vsid
+	except User.DoesNotExist:
+		return client.ensure_vector_store(name=f"artist_{artist_id}")
 
-    # Retrieve
-    evidence = blended_search(canonical, artist_id=artist_id, mode=mode, N=8, K=50)
-    memories = get_relevant_memories(artist_id, canonical)
 
-    # Build prompts
-    system_prompt = build_system_prompt(artist_name, persona)
-    sources_lines = []
-    for ev in evidence:
-        did = ev.get("doc_id")
-        off = ev.get("offsets", {})
-        sources_lines.append(f"- {did} @ [{off.get('start')},{off.get('end')}] ({ev.get('scope')})")
-    sources_section = "\n".join(sources_lines)
+def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
+	ids: List[str] = []
+	if mode in ("global", "blended") and settings.OPENAI_VECTORSTORE_GLOBAL_ID:
+		ids.append(settings.OPENAI_VECTORSTORE_GLOBAL_ID)
+	if artist_id and mode in ("personal", "blended"):
+		ids.append(_ensure_personal_store_id(artist_id))
+	return ids
 
-    user_prompt = (
-        f"Query: {canonical}\n\n"
-        f"Evidence snippets (cited below):\n" + "\n\n".join([f"[{e.get('doc_id')}] {e.get('text')}" for e in evidence]) + "\n\n"
-        f"Memories:\n" + "\n".join([f"- {m['text']} (salience={m['salience']})" for m in memories]) + "\n\n"
-        "Respond concisely, with a 'Sources' section citing doc_ids and offsets. "
-        "If evidence is weak or missing, say 'insufficient evidence' and list next data to ingest."
-    )
 
-    client = OpenAIClient()
-    text, usage = client.generate_with_usage(system_prompt, user_prompt)
+def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended", agentic: bool = False) -> Dict[str, Any]:
+	t0 = time.time()
+	intent = classify_intent(raw_query)
+	canonical = rewrite_query(raw_query)
 
-    latency_ms = int((time.time() - t0) * 1000)
-    with transaction.atomic():
-        RetrievalLog.objects.create(
-            artist_id=artist_id,
-            query=raw_query,
-            intent=intent,
-            used_chunks={"doc_ids": [e.get("doc_id") for e in evidence]},
-            used_memories={"ids": [m["id"] for m in memories]},
-            response_summary=text[:500],
-            token_usage=usage,
-            latency_ms=latency_ms,
-        )
+	client = OpenAIClient()
+	store_ids = _vector_store_ids_for_mode(artist_id, mode)
+	memories = get_relevant_memories(artist_id, canonical)
 
-    answer = text
-    if "Sources" not in answer:
-        answer = answer.rstrip() + "\n\nSources:\n" + sources_section
+	system_prompt = build_system_prompt(artist_name, persona)
+	user_prompt = (
+		f"Query: {canonical}\n\n"
+		f"Use the attached vector stores to find evidence. Cite sources at the end."
+	)
 
-    # Persist episodic memory for this session
-    try:
-        from memory.services import persist_episodic_after_answer
-        persist_episodic_after_answer(artist_id, raw_query, [e.get("text", "") for e in evidence][:5], answer)
-    except Exception:
-        pass
+	answer = client.respond_with_file_search(system_prompt, user_prompt, store_ids)
 
-    return {"text": answer, "intent": intent, "latency_ms": latency_ms, "usage": usage}
+	# Agentic validation (opt-in)
+	agentic_score = None
+	agentic_pass = None
+	if settings.AGENTIC_ENABLED and agentic:
+		score, reasons = self_grade(canonical, answer)
+		agentic_score = score
+		if score < float(getattr(settings, "AGENTIC_THRESHOLD", 75)):
+			answer = heal_answer(canonical, answer)
+			agentic_pass = False
+		else:
+			agentic_pass = True
+
+	latency_ms = int((time.time() - t0) * 1000)
+
+	with transaction.atomic():
+		RetrievalLog.objects.create(
+			artist_id=artist_id,
+			query=raw_query,
+			intent=intent,
+			used_chunks={"vector_store_ids": store_ids},
+			used_memories={"ids": [m["id"] for m in memories]},
+			response_summary=answer[:500],
+			token_usage={},
+			latency_ms=latency_ms,
+			agentic_score=agentic_score,
+			agentic_pass=agentic_pass,
+		)
+
+	# Persist memories after answer
+	try:
+		from memory.services import persist_episodic_after_answer, persist_short_term_and_rollup
+		persist_episodic_after_answer(artist_id, raw_query, [], answer)
+		persist_short_term_and_rollup(artist_id, raw_query, answer)
+	except Exception:
+		pass
+
+	return {"text": answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 

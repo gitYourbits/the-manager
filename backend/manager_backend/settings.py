@@ -55,8 +55,9 @@ INSTALLED_APPS = [
     # New apps scaffolding
     'accounts',
     'common',
-    'kb_global',
-    'kb_personal',
+    # 'kb_global',  # legacy disabled
+    # 'kb_personal',  # legacy disabled
+    'docs',
     'ingestion',
     'retrieval',
     'memory',
@@ -178,12 +179,20 @@ AUTH_USER_MODEL = 'accounts.User'
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
 EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL', 'text-embedding-3-small')
 GEN_MODEL = os.getenv('GEN_MODEL', 'gpt-4o')
+RAG_PROVIDER = os.getenv('RAG_PROVIDER', 'openai_file_search')
+AGENTIC_ENABLED = os.getenv('AGENTIC_ENABLED', 'false').lower() == 'true'
+MEMORY_ENABLED = os.getenv('MEMORY_ENABLED', 'true').lower() == 'true'
+OPENAI_VECTORSTORE_GLOBAL_ID = os.getenv('OPENAI_VECTORSTORE_GLOBAL_ID', '')
+AGENTIC_THRESHOLD = float(os.getenv('AGENTIC_THRESHOLD', '75'))
 
-# Qdrant
-QDRANT_URL = os.getenv('QDRANT_URL', 'http://localhost:6333')
-QDRANT_API_KEY = os.getenv('QDRANT_API_KEY', None)
-QDRANT_GLOBAL_COLLECTION = os.getenv('QDRANT_GLOBAL_COLLECTION', 'global_kb')
-QDRANT_PERSONAL_COLLECTION = os.getenv('QDRANT_PERSONAL_COLLECTION', 'personal_kb')
+# Memory weights and caps
+MEMORY_ALPHA = float(os.getenv('MEMORY_ALPHA', '0.5'))
+MEMORY_BETA = float(os.getenv('MEMORY_BETA', '0.3'))
+MEMORY_GAMMA = float(os.getenv('MEMORY_GAMMA', '0.2'))
+MEMORY_SHORT_TERM_LIMIT = int(os.getenv('MEMORY_SHORT_TERM_LIMIT', '8'))
+MEMORY_SHORT_TERM_CHAR_BUDGET = int(os.getenv('MEMORY_SHORT_TERM_CHAR_BUDGET', '4000'))
+
+# Legacy Qdrant settings intentionally removed
 
 # Ingestion parsing toggles
 PARSER_MODE = os.getenv('PARSER_MODE', 'hybrid')

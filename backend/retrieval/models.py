@@ -13,6 +13,8 @@ class RetrievalLog(models.Model):
     response_summary = models.TextField(blank=True, default="")
     token_usage = models.JSONField(default=dict, blank=True)
     latency_ms = models.IntegerField(default=0)
+    agentic_score = models.FloatField(null=True, blank=True)
+    agentic_pass = models.BooleanField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
