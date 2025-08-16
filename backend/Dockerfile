@@ -29,7 +29,7 @@ RUN mkdir -p /app/logs /app/media /app/static /app/staticfiles && \
 COPY requirements.txt .
 ARG INSTALL_SPACY_MODEL=false
 RUN python -m pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    python -m pip install --no-cache-dir -v -r requirements.txt && \
+    python -m pip install --no-cache-dir -v --use-pep517 -r requirements.txt && \
     (if [ "$INSTALL_SPACY_MODEL" = "true" ]; then python -m spacy download en_core_web_lg; else echo "Skipping spaCy model download"; fi)
 
 # Copy project

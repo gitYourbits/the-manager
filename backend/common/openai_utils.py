@@ -46,6 +46,8 @@ class OpenAIClient:
 
 		self.embedding_model = embedding_model or os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
 		self.gen_model = gen_model or os.getenv("GEN_MODEL", "gpt-4o")
+		# Assistants API supports a subset of models. Allow override; default to gen_model or gpt-4o
+		self.assistants_model = os.getenv("ASSISTANTS_MODEL", self.gen_model)
 		self.max_retries = max_retries
 		self.initial_backoff_sec = initial_backoff_sec
 		self.batch_size = batch_size
@@ -84,11 +86,17 @@ class OpenAIClient:
 		"""Upload a file and return file_id."""
 		from io import BytesIO
 		buf = BytesIO(file_bytes)
-		resp = self._with_retry(lambda: self._client.files.create(file=buf, purpose=purpose, filename=filename))
+		# Some SDK versions don't accept a filename kwarg; attach name to the buffer for mime detection
+		try:
+			setattr(buf, "name", filename)
+		except Exception:
+			pass
+		resp = self._with_retry(lambda: self._client.files.create(file=buf, purpose=purpose))
 		return resp.id
 
 	def attach_files_to_store(self, vector_store_id: str, file_ids: List[str]) -> None:
-		self._with_retry(lambda: self._client.vector_stores.files.batch_create(vector_store_id=vector_store_id, file_ids=file_ids))
+		for fid in file_ids:
+			self._with_retry(lambda: self._client.vector_stores.files.create(vector_store_id=vector_store_id, file_id=fid))
 
 	def detach_file_from_store(self, vector_store_id: str, file_id: str) -> None:
 		try:
@@ -104,32 +112,86 @@ class OpenAIClient:
 
 	# ---------- File Search via Chat tools ----------
 	def respond_with_file_search(self, system: str, user: str, vector_store_ids: List[str]) -> str:
-		tools = [{"type": "file_search"}]
-		attachments = [{"vector_store_id": vid} for vid in vector_store_ids]
-		kwargs: Dict[str, Any] = {
+		"""Use Responses API File Search; fallback to Assistants Threads/Runs when needed."""
+		# Primary: Responses API with top-level attachments for vector stores (SDK 1.99+)
+		# Some orgs/APIs accept only a single vector store id per request. Prefer personal store when blended.
+		selected_ids = vector_store_ids[-1:] if vector_store_ids else []
+		primary_kwargs: Dict[str, Any] = {
 			"model": self.gen_model,
-			"messages": [
-				{"role": "system", "content": system},
-				{"role": "user", "content": user, "attachments": attachments},
+			"instructions": system,
+			"input": [
+				{"role": "user", "content": [{"type": "input_text", "text": user}]}
 			],
-			"tools": tools,
-			"temperature": 0.2,
+			"tools": [{"type": "file_search"}],
+			"tool_choice": {"type": "file_search"},
+			"attachments": [{"vector_store_id": vid} for vid in selected_ids],
 		}
-		def _call():
-			try:
-				return self._client.chat.completions.create(**kwargs)
-			except Exception as e:
-				msg = str(e)
-				if "temperature" in msg:
-					_k = dict(kwargs)
-					_k.pop("temperature", None)
-					return self._client.chat.completions.create(**_k)
-				raise
-		resp = self._with_retry(_call)
+		def _call_primary():
+			return self._client.responses.create(**primary_kwargs)
 		try:
-			return resp.choices[0].message.content or ""
-		except Exception:
-			return ""
+			resp = self._with_retry(_call_primary)
+			txt = getattr(resp, "output_text", None)
+			if txt:
+				return txt
+			outputs = getattr(resp, "output", None) or []
+			if outputs:
+				first = outputs[0]
+				content = getattr(first, "content", None) or []
+				if content and getattr(content[0], "type", "") == "output_text":
+					value = getattr(getattr(content[0], "text", None), "value", "")
+					return value or ""
+		except Exception as e:
+			# Fallback: if SDK/API rejects file_search tool_resources on Responses
+			msg = str(e)
+			if "tool_resources" not in msg and "attachments" not in msg and "Invalid value: 'file_search'" not in msg and "Unknown parameter" not in msg:
+				raise
+			try:
+				assistants_client = getattr(self._client, "assistants", None) or getattr(self._client, "beta").assistants
+				assistant = self._with_retry(lambda: assistants_client.create(
+					model=self.assistants_model,
+					name="rag_assistant",
+					instructions=system,
+					tools=[{"type": "file_search"}],
+					tool_resources={"file_search": {"vector_store_ids": selected_ids}},
+				))
+				threads_client = getattr(self._client, "threads", None)
+				if threads_client is None:
+					threads_client = getattr(self._client, "beta").threads
+				thread = self._with_retry(lambda: threads_client.create())
+				messages_client = getattr(threads_client, "messages")
+				# Include explicit file_search tool call and vector stores if supported
+				self._with_retry(lambda: messages_client.create(
+					thread_id=thread.id,
+					role="user",
+					content=user,
+				))
+				runs_client = getattr(threads_client, "runs")
+				run = self._with_retry(lambda: runs_client.create(thread_id=thread.id, assistant_id=assistant.id))
+				# Poll for completion
+				for _ in range(60):
+					status = getattr(run, "status", "")
+					if status in {"completed", "failed", "cancelled", "expired"}:
+						break
+					import time as _t
+					_t.sleep(1.0)
+					run = self._with_retry(lambda: runs_client.retrieve(thread_id=thread.id, run_id=run.id))
+				# Fetch messages
+				msgs = self._with_retry(lambda: messages_client.list(thread_id=thread.id))
+				data = getattr(msgs, "data", []) or []
+				for m in data:
+					if getattr(m, "role", "") == "assistant":
+						parts = getattr(m, "content", []) or []
+						for p in parts:
+							if getattr(p, "type", "") in {"text", "output_text"}:
+								text_obj = getattr(p, "text", None)
+								if text_obj is not None:
+									val = getattr(text_obj, "value", None) or getattr(text_obj, "annotations", None)
+									if isinstance(val, str):
+										return val
+			except Exception:
+				pass
+		# Final fallback: plain generate without file_search
+		return self.generate(system, user)
 
 	# ---------- embeddings / generate (existing) ----------
 	def embed(self, text: _Text) -> List[List[float]]:

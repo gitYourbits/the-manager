@@ -9,6 +9,7 @@ from django.db import transaction
 from django.conf import settings
 
 from docs.models import Document, VectorStoreBinding
+from accounts.models import User
 from common.openai_utils import OpenAIClient
 
 
@@ -20,17 +21,42 @@ def _sha256(data: bytes) -> str:
 
 def _ensure_store_ids(client: OpenAIClient, owner_id: Optional[str], scope: str) -> str:
 	if scope == Document.SCOPE_GLOBAL:
-		store_id = settings.OPENAI_VECTORSTORE_GLOBAL_ID
-		if not store_id:
-			store_id = client.ensure_vector_store(name="global_kb")
-			# persist in settings and DB binding for durability
-			settings.OPENAI_VECTORSTORE_GLOBAL_ID = store_id
+		# Reuse existing binding if present to avoid creating multiple global stores
+		binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_GLOBAL, owner=None).first()
+		if binding:
+			vsid = binding.vector_store_id
+			# Mirror into settings for convenience
+			try:
+				settings.OPENAI_VECTORSTORE_GLOBAL_ID = vsid
+			except Exception:
+				pass
+			return vsid
+		else:
+			store_id = settings.OPENAI_VECTORSTORE_GLOBAL_ID
+			if not store_id:
+				store_id = client.ensure_vector_store(name="global_kb")
+			# persist binding for durability
 			VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_GLOBAL, owner=None, defaults={"vector_store_id": store_id})
-		return store_id
+			# mirror into settings for this process
+			try:
+				settings.OPENAI_VECTORSTORE_GLOBAL_ID = store_id
+			except Exception:
+				pass
+			return store_id
 	else:
-		name = f"artist_{owner_id}"
-		vsid = client.ensure_vector_store(name=name)
-		VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=owner_id, defaults={"vector_store_id": vsid})
+		# Prefer existing binding if present
+		binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_PERSONAL, owner_id=owner_id).first()
+		if binding:
+			vsid = binding.vector_store_id
+		else:
+			name = f"artist_{owner_id}"
+			vsid = client.ensure_vector_store(name=name)
+			VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=owner_id, defaults={"vector_store_id": vsid})
+		# Mirror onto User for orchestrator compatibility
+		try:
+			User.objects.filter(id=owner_id).update(openai_vector_store_id=vsid)
+		except Exception:
+			pass
 		return vsid
 
 
@@ -58,6 +84,9 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
 			file_id = client.upload_file(filename or f"doc_{doc.id}.bin", file_bytes)
 			client.attach_files_to_store(store_id, [file_id])
 			doc.openai_file_id = file_id
+		elif doc.openai_file_id:
+			# Reindex path: ensure the stored file is attached to the current store
+			client.attach_files_to_store(store_id, [doc.openai_file_id])
 		doc.openai_vector_store_id = store_id
 		doc.status = Document.STATUS_INDEXED
 		doc.save(update_fields=["openai_file_id", "openai_vector_store_id", "status", "updated_at"])
@@ -88,6 +117,9 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
 			file_id = client.upload_file(filename or f"doc_{doc.id}.bin", file_bytes)
 			client.attach_files_to_store(store_id, [file_id])
 			doc.openai_file_id = file_id
+		elif doc.openai_file_id:
+			# Reindex path: ensure the stored file is attached to the current personal store
+			client.attach_files_to_store(store_id, [doc.openai_file_id])
 		doc.openai_vector_store_id = store_id
 		doc.status = Document.STATUS_INDEXED
 		doc.save(update_fields=["openai_file_id", "openai_vector_store_id", "status", "updated_at"])

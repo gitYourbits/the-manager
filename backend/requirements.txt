@@ -1,37 +1,36 @@
-django
-djangorestframework
-djangorestframework-simplejwt
-django-cors-headers
-whitenoise
+django==5.2.5
+djangorestframework==3.15.2
+djangorestframework-simplejwt==5.3.1
+django-cors-headers==4.4.0
+whitenoise==6.7.0
 
 # Database
-psycopg2-binary
+psycopg2-binary==2.9.9
 
 # Task queue
-celery
-redis
+celery==5.3.6
+redis==5.0.3
 
 # Vector store handled by OpenAI (no external client needed)
 
 # Config & validation
-python-dotenv
-pydantic
+python-dotenv==1.0.1
+pydantic==2.8.2
 
 # Tokenization
-tiktoken
+tiktoken==0.7.0
 
 # NLP / parsing
-spacy
-pypdf
-pdfminer.six
-python-docx
-unstructured[docx,pdf]
-Pillow
-python-magic
+spacy==3.7.4
+pypdf==3.17.1
+pdfminer.six==20240706
+python-docx==1.1.2
+pillow==10.4.0
+python-magic==0.4.27
 
 # OpenAI & HTTP
-openai
-httpx
+openai>=1.40.0,<2.0.0
+httpx==0.27.0
 
 # Server
-gunicorn
+gunicorn==21.2.0

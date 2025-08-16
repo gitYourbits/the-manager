@@ -25,22 +25,41 @@ def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Di
 
 def _ensure_personal_store_id(artist_id: str) -> str:
 	client = OpenAIClient()
+	# Prefer DB binding first to avoid creating empty stores
+	from docs.models import VectorStoreBinding, Document
+	binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_PERSONAL, owner_id=artist_id).first()
+	if binding:
+		vsid = binding.vector_store_id
+		# Mirror onto user if missing
+		User.objects.filter(id=artist_id, openai_vector_store_id="").update(openai_vector_store_id=vsid)
+		return vsid
 	try:
 		user = User.objects.get(id=artist_id)
 		if user.openai_vector_store_id:
 			return user.openai_vector_store_id
-		vsid = client.ensure_vector_store(name=f"artist_{artist_id}")
-		user.openai_vector_store_id = vsid
-		user.save(update_fields=["openai_vector_store_id"])
-		return vsid
 	except User.DoesNotExist:
-		return client.ensure_vector_store(name=f"artist_{artist_id}")
+		pass
+	# Create and persist in both places
+	vsid = client.ensure_vector_store(name=f"artist_{artist_id}")
+	VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=artist_id, defaults={"vector_store_id": vsid})
+	User.objects.filter(id=artist_id).update(openai_vector_store_id=vsid)
+	return vsid
 
 
 def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
 	ids: List[str] = []
-	if mode in ("global", "blended") and settings.OPENAI_VECTORSTORE_GLOBAL_ID:
-		ids.append(settings.OPENAI_VECTORSTORE_GLOBAL_ID)
+	if mode in ("global", "blended"):
+		# prefer DB binding for global, then settings fallback
+		try:
+			from docs.models import VectorStoreBinding
+			binding = VectorStoreBinding.objects.filter(scope="global", owner=None).first()
+			if binding:
+				ids.append(binding.vector_store_id)
+			elif settings.OPENAI_VECTORSTORE_GLOBAL_ID:
+				ids.append(settings.OPENAI_VECTORSTORE_GLOBAL_ID)
+		except Exception:
+			if settings.OPENAI_VECTORSTORE_GLOBAL_ID:
+				ids.append(settings.OPENAI_VECTORSTORE_GLOBAL_ID)
 	if artist_id and mode in ("personal", "blended"):
 		ids.append(_ensure_personal_store_id(artist_id))
 	return ids
@@ -61,7 +80,39 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		f"Use the attached vector stores to find evidence. Cite sources at the end."
 	)
 
-	answer = client.respond_with_file_search(system_prompt, user_prompt, store_ids)
+	# True blended: run personal first, then global, merge results (due to single-store constraints per request)
+	final_answer = ""
+	used_store_ids: List[str] = []
+	if mode == "blended":
+		# Determine single ids
+		personal_ids = _vector_store_ids_for_mode(artist_id, "personal")
+		global_ids = _vector_store_ids_for_mode(artist_id, "global")
+		personal_id = personal_ids[-1] if personal_ids else None
+		global_id = global_ids[-1] if global_ids else None
+		personal_text = ""
+		global_text = ""
+		if personal_id:
+			personal_text = client.respond_with_file_search(system_prompt, user_prompt, [personal_id])
+			used_store_ids.append(personal_id)
+		if global_id:
+			global_text = client.respond_with_file_search(system_prompt, user_prompt, [global_id])
+			used_store_ids.append(global_id)
+		if personal_text and global_text:
+			final_answer = (
+				"Personal evidence:\n" + personal_text.strip() + "\n\n" +
+				"Global evidence:\n" + global_text.strip()
+			)
+		elif personal_text:
+			final_answer = personal_text
+		elif global_text:
+			final_answer = global_text
+		else:
+			final_answer = "insufficient evidence"
+	else:
+		# Non-blended: single pass using computed store_ids
+		answer_single = client.respond_with_file_search(system_prompt, user_prompt, store_ids)
+		final_answer = answer_single
+		used_store_ids = store_ids[:]
 
 	# Agentic validation (opt-in)
 	agentic_score = None
@@ -82,9 +133,9 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 			artist_id=artist_id,
 			query=raw_query,
 			intent=intent,
-			used_chunks={"vector_store_ids": store_ids},
+			used_chunks={"vector_store_ids": used_store_ids or store_ids},
 			used_memories={"ids": [m["id"] for m in memories]},
-			response_summary=answer[:500],
+			response_summary=final_answer[:500],
 			token_usage={},
 			latency_ms=latency_ms,
 			agentic_score=agentic_score,
@@ -99,6 +150,6 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	except Exception:
 		pass
 
-	return {"text": answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
+	return {"text": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 
