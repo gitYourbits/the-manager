@@ -127,14 +127,21 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
 
 
 @shared_task
-def delete_document_remote(document_id: str) -> None:
+def delete_document_remote(document_id: str, openai_vector_store_id: Optional[str] = None, openai_file_id: Optional[str] = None) -> None:
 	client = OpenAIClient()
-	try:
-		doc = Document.objects.get(id=document_id)
-	except Document.DoesNotExist:
-		return
-	if doc.openai_vector_store_id and doc.openai_file_id:
-		client.detach_file_from_store(doc.openai_vector_store_id, doc.openai_file_id)
-		client.delete_file(doc.openai_file_id)
+	store_id = openai_vector_store_id
+	file_id = openai_file_id
+	# Fallback to DB lookup if IDs not provided
+	if not store_id or not file_id:
+		try:
+			doc = Document.objects.get(id=document_id)
+			store_id = store_id or getattr(doc, "openai_vector_store_id", "")
+			file_id = file_id or getattr(doc, "openai_file_id", "")
+		except Document.DoesNotExist:
+			# Nothing else we can do without IDs
+			return
+	if store_id and file_id:
+		client.detach_file_from_store(store_id, file_id)
+		client.delete_file(file_id)
 
 

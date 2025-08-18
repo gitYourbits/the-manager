@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from typing import Any, Dict, List, Tuple
+import logging
 from datetime import datetime, timezone
 
 from django.conf import settings
@@ -11,6 +12,8 @@ from django.db import transaction
 from common.openai_utils import OpenAIClient
 from memory.models import MemoryEntry, MemoryType
 
+
+logger = logging.getLogger(__name__)
 
 ALPHA = float(getattr(settings, "MEMORY_ALPHA", 0.5))
 BETA = float(getattr(settings, "MEMORY_BETA", 0.3))
@@ -42,10 +45,12 @@ def summarize_texts_snippet(texts: List[str]) -> str:
 	prompt = (
 		"Summarize the following conversation snippets into 2-4 sentences.\n\n" + joined
 	)
-	return client.generate(
+	text = client.generate(
 		system_prompt="You produce brief, faithful session summaries.",
 		user_prompt=prompt,
 	).strip()
+	logger.info("memory.summarize_texts_snippet | inputs=%s chars_out=%s", len(texts), len(text or ""))
+	return text
 
 
 def summarize_session(raw_query: str, evidence_texts: List[str], answer_text: str) -> str:
@@ -60,7 +65,9 @@ def summarize_session(raw_query: str, evidence_texts: List[str], answer_text: st
 		system_prompt="You produce brief, faithful session summaries.",
 		user_prompt=prompt,
 	)
-	return text.strip()
+	text = text.strip()
+	logger.info("memory.summarize_session | chars_in_evidence=%s chars_ans=%s chars_out=%s", sum(len(e) for e in evidence_texts[:5]), len(answer_text or ""), len(text or ""))
+	return text
 
 
 def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
@@ -68,6 +75,7 @@ def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
 	vec = client.embed(mem.content)[0]
 	mem.embedding_vector = vec
 	mem.save(update_fields=["embedding_vector"])
+	logger.info("memory.compute_embedding | id=%s type=%s vec_dim=%s", mem.id, mem.type, len(vec or []))
 	return vec
 
 
@@ -85,6 +93,7 @@ def update_salience(mem: MemoryEntry) -> float:
 	score = _score_salience(mem)
 	mem.salience_score = score
 	mem.save(update_fields=["salience_score"])
+	logger.info("memory.update_salience | id=%s score=%.3f", mem.id, score)
 	return score
 
 
@@ -108,7 +117,9 @@ def get_relevant(artist_id: str, query: str, top_m: int = 3) -> List[Dict[str, A
 		combo = 0.7 * sim + 0.3 * (m.salience_score or 0.0) + boost
 		scored.append((combo, {"id": str(m.id), "text": m.content, "score": combo}))
 	scored.sort(key=lambda x: x[0], reverse=True)
-	return [s[1] for s in scored[:top_m]]
+	result = [s[1] for s in scored[:top_m]]
+	logger.info("memory.get_relevant | artist=%s top_m=%s candidates=%s returned=%s", artist_id, top_m, len(candidates), len(result))
+	return result
 
 
 def persist_episodic_after_answer(artist_id: str, raw_query: str, evidence_texts: List[str], answer_text: str) -> MemoryEntry:
@@ -122,6 +133,7 @@ def persist_episodic_after_answer(artist_id: str, raw_query: str, evidence_texts
 		)
 		compute_embedding_for_memory(mem)
 		update_salience(mem)
+	logger.info("memory.persist_episodic | id=%s", mem.id)
 	return mem
 
 
@@ -135,6 +147,7 @@ def persist_short_term_and_rollup(artist_id: str, query: str, answer_text: str) 
 	)
 	compute_embedding_for_memory(st)
 	update_salience(st)
+	logger.info("memory.persist_short_term | id=%s", st.id)
 	# Roll up if exceeding caps
 	short_terms = list(MemoryEntry.objects.filter(artist_id=artist_id, type=MemoryType.SHORT_TERM).order_by("-created_at"))
 	if len(short_terms) > SHORT_TERM_LIMIT or sum(len(s.content) for s in short_terms) > SHORT_TERM_CHAR_BUDGET:

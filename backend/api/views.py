@@ -9,6 +9,7 @@ from django.db.models import Q
 import json
 
 from docs.models import Document
+from common.openai_utils import OpenAIClient
 
 
 def health(request: HttpRequest):
@@ -42,7 +43,10 @@ def docs_upload(request):
 	else:
 		tags = tags_raw or []
 	f = request.FILES.get("file")
-	file_bytes = f.read() if f else (request.data.get("text", "").encode("utf-8"))
+	text_fallback = request.data.get("text", "")
+	if not f and not text_fallback:
+		return JsonResponse({"error": "no_content", "detail": "Provide a file or non-empty text."}, status=400)
+	file_bytes = f.read() if f else text_fallback.encode("utf-8")
 	filename = getattr(f, 'name', 'text.txt')
 	content_type = getattr(f, 'content_type', 'text/plain')
 	owner = None if scope == Document.SCOPE_GLOBAL else request.user
@@ -116,7 +120,9 @@ def docs_delete(request, doc_id):
 	if d.scope == Document.SCOPE_GLOBAL and not request.user.is_staff:
 		return JsonResponse({"error": "admin_only"}, status=403)
 	# enqueue remote delete then delete DB record
-	delete_document_remote.delay(str(d.id))
+	store_id = d.openai_vector_store_id
+	file_id = d.openai_file_id
+	delete_document_remote.delay(str(d.id), openai_vector_store_id=store_id, openai_file_id=file_id)
 	d.delete()
 	return JsonResponse({"ok": True})
 
@@ -136,4 +142,38 @@ def run_query(request):
 	from orchestrator.engine import orchestrate_answer
 	result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic)
 	return JsonResponse(result)
+
+
+@api_view(["GET"]) 
+@permission_classes([IsAuthenticated])
+def diag_list_store_files(request: HttpRequest):
+	"""Diagnostics: List files for a given vector store ID. 
+	- Admins: can inspect any store via ?store_id=...
+	- Users: if no store_id provided, defaults to their personal store. If provided, must match their personal or global store.
+	"""
+	client = OpenAIClient()
+	store_id = request.GET.get("store_id", "").strip()
+	user_store_id = getattr(request.user, "openai_vector_store_id", "")
+	allowed_ids = set()
+	# Add personal
+	if user_store_id:
+		allowed_ids.add(user_store_id)
+	# Add global if exists
+	from docs.models import VectorStoreBinding
+	global_binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_GLOBAL, owner=None).first()
+	if global_binding:
+		allowed_ids.add(global_binding.vector_store_id)
+	# Resolve target id
+	if request.user.is_staff and store_id:
+		target = store_id
+	elif store_id:
+		if store_id not in allowed_ids:
+			return JsonResponse({"error": "forbidden"}, status=403)
+		target = store_id
+	else:
+		target = user_store_id or (global_binding.vector_store_id if global_binding else "")
+	if not target:
+		return JsonResponse({"files": [], "vector_store_id": target})
+	files = client.list_vector_store_files(target, limit=100)
+	return JsonResponse({"vector_store_id": target, "files": files})
 

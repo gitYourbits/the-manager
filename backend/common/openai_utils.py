@@ -116,6 +116,7 @@ class OpenAIClient:
 		# Primary: Responses API with top-level attachments for vector stores (SDK 1.99+)
 		# Some orgs/APIs accept only a single vector store id per request. Prefer personal store when blended.
 		selected_ids = vector_store_ids[-1:] if vector_store_ids else []
+		logger.info("openai.respond_with_file_search | attempting responses | store_ids=%s selected=%s", vector_store_ids, selected_ids)
 		primary_kwargs: Dict[str, Any] = {
 			"model": self.gen_model,
 			"instructions": system,
@@ -132,6 +133,7 @@ class OpenAIClient:
 			resp = self._with_retry(_call_primary)
 			txt = getattr(resp, "output_text", None)
 			if txt:
+				logger.info("openai.respond_with_file_search | responses_success | chars=%s", len(txt or ""))
 				return txt
 			outputs = getattr(resp, "output", None) or []
 			if outputs:
@@ -139,10 +141,12 @@ class OpenAIClient:
 				content = getattr(first, "content", None) or []
 				if content and getattr(content[0], "type", "") == "output_text":
 					value = getattr(getattr(content[0], "text", None), "value", "")
+					logger.info("openai.respond_with_file_search | responses_success_output | chars=%s", len(value or ""))
 					return value or ""
 		except Exception as e:
 			# Fallback: if SDK/API rejects file_search tool_resources on Responses
 			msg = str(e)
+			logger.warning("openai.respond_with_file_search | responses_failed | error=%s", msg)
 			if "tool_resources" not in msg and "attachments" not in msg and "Invalid value: 'file_search'" not in msg and "Unknown parameter" not in msg:
 				raise
 			try:
@@ -187,10 +191,12 @@ class OpenAIClient:
 								if text_obj is not None:
 									val = getattr(text_obj, "value", None) or getattr(text_obj, "annotations", None)
 									if isinstance(val, str):
+										logger.info("openai.respond_with_file_search | assistants_success | chars=%s", len(val or ""))
 										return val
 			except Exception:
 				pass
 		# Final fallback: plain generate without file_search
+		logger.warning("openai.respond_with_file_search | falling_back_to_generate")
 		return self.generate(system, user)
 
 	# ---------- embeddings / generate (existing) ----------

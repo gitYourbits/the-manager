@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any, Dict, List
+import logging
 
 from django.conf import settings
 from django.db import transaction
@@ -13,9 +14,13 @@ from orchestrator.persona import build_system_prompt
 from common.openai_utils import OpenAIClient
 from retrieval.models import RetrievalLog
 from memory.models import MemoryEntry
+from memory.services import get_relevant as get_relevant_memories_service
 from docs.models import Document
 from accounts.models import User
 from orchestrator.agentic import self_grade, heal_answer
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Dict[str, Any]]:
@@ -69,15 +74,23 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	t0 = time.time()
 	intent = classify_intent(raw_query)
 	canonical = rewrite_query(raw_query)
+	logger.info("orchestrate | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
 
 	client = OpenAIClient()
 	store_ids = _vector_store_ids_for_mode(artist_id, mode)
-	memories = get_relevant_memories(artist_id, canonical)
+	memories = []
+	if getattr(settings, "MEMORY_ENABLED", True):
+		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
+	logger.info("orchestrate | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
 
 	system_prompt = build_system_prompt(artist_name, persona)
+	mem_block = ""
+	if memories:
+ 		mem_lines = [f"- {m['text'][:500]}" for m in memories]
+ 		mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 	user_prompt = (
 		f"Query: {canonical}\n\n"
-		f"Use the attached vector stores to find evidence. Cite sources at the end."
+		f"Use the attached vector stores to find evidence. Cite sources at the end." + mem_block
 	)
 
 	# True blended: run personal first, then global, merge results (due to single-store constraints per request)
@@ -89,12 +102,15 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		global_ids = _vector_store_ids_for_mode(artist_id, "global")
 		personal_id = personal_ids[-1] if personal_ids else None
 		global_id = global_ids[-1] if global_ids else None
+		logger.info("orchestrate | blended | personal_id=%s global_id=%s", personal_id, global_id)
 		personal_text = ""
 		global_text = ""
 		if personal_id:
+			logger.info("orchestrate | blended | querying personal_id=%s", personal_id)
 			personal_text = client.respond_with_file_search(system_prompt, user_prompt, [personal_id])
 			used_store_ids.append(personal_id)
 		if global_id:
+			logger.info("orchestrate | blended | querying global_id=%s", global_id)
 			global_text = client.respond_with_file_search(system_prompt, user_prompt, [global_id])
 			used_store_ids.append(global_id)
 		if personal_text and global_text:
@@ -108,8 +124,10 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 			final_answer = global_text
 		else:
 			final_answer = "insufficient evidence"
+		logger.info("orchestrate | blended | personal_chars=%s global_chars=%s final_label=%s", len(personal_text or ""), len(global_text or ""), "insufficient" if final_answer == "insufficient evidence" else "ok")
 	else:
 		# Non-blended: single pass using computed store_ids
+		logger.info("orchestrate | single | querying stores=%s", store_ids)
 		answer_single = client.respond_with_file_search(system_prompt, user_prompt, store_ids)
 		final_answer = answer_single
 		used_store_ids = store_ids[:]
@@ -118,13 +136,16 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	agentic_score = None
 	agentic_pass = None
 	if settings.AGENTIC_ENABLED and agentic:
-		score, reasons = self_grade(canonical, answer)
+		logger.info("orchestrate | agentic_enabled | starting self_grade")
+		score, reasons = self_grade(canonical, final_answer)
 		agentic_score = score
 		if score < float(getattr(settings, "AGENTIC_THRESHOLD", 75)):
-			answer = heal_answer(canonical, answer)
+			logger.info("orchestrate | agentic_heal | score=%s threshold=%s", score, getattr(settings, "AGENTIC_THRESHOLD", 75))
+			final_answer = heal_answer(canonical, final_answer)
 			agentic_pass = False
 		else:
 			agentic_pass = True
+		logger.info("orchestrate | agentic_done | score=%s pass=%s", score, agentic_pass)
 
 	latency_ms = int((time.time() - t0) * 1000)
 
@@ -134,19 +155,20 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 			query=raw_query,
 			intent=intent,
 			used_chunks={"vector_store_ids": used_store_ids or store_ids},
-			used_memories={"ids": [m["id"] for m in memories]},
+			used_memories={"ids": [m.get("id") for m in memories]},
 			response_summary=final_answer[:500],
 			token_usage={},
 			latency_ms=latency_ms,
 			agentic_score=agentic_score,
 			agentic_pass=agentic_pass,
 		)
+	logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
 
 	# Persist memories after answer
 	try:
 		from memory.services import persist_episodic_after_answer, persist_short_term_and_rollup
-		persist_episodic_after_answer(artist_id, raw_query, [], answer)
-		persist_short_term_and_rollup(artist_id, raw_query, answer)
+		persist_episodic_after_answer(artist_id, raw_query, [], final_answer)
+		persist_short_term_and_rollup(artist_id, raw_query, final_answer)
 	except Exception:
 		pass
 
