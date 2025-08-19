@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 import os
+import logging
+import logging.config
 from dotenv import load_dotenv
 from datetime import timedelta
 
@@ -33,6 +35,15 @@ def ensure_directories():
 
 # Create directories during settings import
 ensure_directories()
+
+# Configure logging from INI file (file-based rotating logs)
+_LOGGING_CONF = os.path.join(BASE_DIR, 'logging.conf')
+if os.path.exists(_LOGGING_CONF):
+	try:
+		logging.config.fileConfig(_LOGGING_CONF, disable_existing_loggers=False)
+	except Exception:
+		# If configuration fails, fall back silently; Django may configure logging later
+		pass
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'changeme')
 DEBUG = os.getenv('DEBUG', 'false').lower() == 'true'

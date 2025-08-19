@@ -77,10 +77,31 @@ class OpenAIClient:
 		try:
 			resp = self._with_retry(lambda: self._client.vector_stores.files.list(vector_store_id=vector_store_id, limit=limit))
 			items = getattr(resp, "data", []) or []
-			return [{"id": getattr(i, "id", None)} for i in items]
+			# Include status to clarify whether entries are active, cancelled, or deleted but still visible due to eventual consistency
+			return [
+				{
+					"id": getattr(i, "id", None),
+					"status": getattr(i, "status", None),
+				}
+				for i in items
+			]
 		except Exception as e:
 			logger.warning("list_vector_store_files failed: %s", e)
 			return []
+
+	def file_exists(self, file_id: str) -> bool:
+		"""Return True if file exists; False if 404/not found. No retries, no warnings on expected 404s."""
+		try:
+			# Direct call to avoid noisy retries/backoff for diagnostics
+			resp = self._client.files.retrieve(file_id)
+			return bool(getattr(resp, "id", None))
+		except Exception as e:
+			msg = str(e).lower()
+			if "404" in msg or "not found" in msg or "no such file" in msg:
+				return False
+			# Unknown/transient error – conservatively treat as exists to avoid hiding valid entries
+			logger.debug("files.retrieve non-404 error (treating as exists): %s", e)
+			return True
 
 	def upload_file(self, filename: str, file_bytes: bytes, purpose: str = "assistants") -> str:
 		"""Upload a file and return file_id."""

@@ -175,5 +175,7 @@ def diag_list_store_files(request: HttpRequest):
 	if not target:
 		return JsonResponse({"files": [], "vector_store_id": target})
 	files = client.list_vector_store_files(target, limit=100)
-	return JsonResponse({"vector_store_id": target, "files": files})
+	# Filter out entries whose underlying file no longer exists (404 from files.retrieve)
+	filtered = [f for f in files if client.file_exists(f.get("id"))]
+	return JsonResponse({"vector_store_id": target, "files": filtered})
 
