@@ -10,6 +10,7 @@ import json
 
 from docs.models import Document
 from common.openai_utils import OpenAIClient
+from conversations.models import Conversation, Message
 
 
 def health(request: HttpRequest):
@@ -141,6 +142,15 @@ def run_query(request):
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
 	from orchestrator.engine import orchestrate_answer
 	result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic)
+	# Persist to conversation if provided
+	conv_id = request.data.get("conversation_id")
+	if is_auth and conv_id:
+		try:
+			conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
+			Message.objects.create(conversation=conv, role='user', content=q)
+			Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
+		except Conversation.DoesNotExist:
+			pass
 	return JsonResponse(result)
 
 

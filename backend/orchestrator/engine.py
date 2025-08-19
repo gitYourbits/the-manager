@@ -82,6 +82,12 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	if getattr(settings, "MEMORY_ENABLED", True):
 		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
 	logger.info("orchestrate | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
+	# Log retrieved memory snippets to aid diagnosis (truncated)
+	try:
+		mem_snips = [ (m.get('text','') or '')[:300] for m in memories ]
+		logger.info("orchestrate | memory_snippets=%s", mem_snips)
+	except Exception:
+		pass
 
 	system_prompt = build_system_prompt(artist_name, persona)
 	mem_block = ""
@@ -92,6 +98,15 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		f"Query: {canonical}\n\n"
 		f"Use the attached vector stores to find evidence. Cite sources at the end." + mem_block
 	)
+
+	# Additional diagnostics: log prompt preview lengths and first 800 chars
+	try:
+		logger.info(
+			"orchestrate | prompt | system_len=%s user_len=%s user_preview=%s",
+			len(system_prompt or ""), len(user_prompt or ""), (user_prompt or "")[:800]
+		)
+	except Exception:
+		pass
 
 	# True blended: run personal first, then global, merge results (due to single-store constraints per request)
 	final_answer = ""
@@ -172,6 +187,6 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	except Exception:
 		pass
 
-	return {"text": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
+	return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 

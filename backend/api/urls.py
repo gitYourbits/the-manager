@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from memory.views import MemoryViewSet
 from accounts.views import RegisterView, LoginView, MeView
 from accounts.views import PersonaView
+from conversations.views import ConversationViewSet
 
 urlpatterns = [
 	path('health/', health, name='api-health'),
@@ -26,6 +27,7 @@ urlpatterns = [
 
 router = DefaultRouter()
 router.register(r'memory', MemoryViewSet, basename='memory')
+router.register(r'conversations', ConversationViewSet, basename='conversations')
 
 urlpatterns += router.urls
 

@@ -1,4 +1,5 @@
 import { Bot, User } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ChatInput } from "./ChatInput";
 import { Chat } from "../layout/AppLayout";
@@ -11,6 +12,11 @@ interface ChatInterfaceProps {
 }
 
 export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceProps) => {
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chat?.messages.length]);
   if (!chat) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-chat-bg text-center p-8">
@@ -36,7 +42,7 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceP
   }
 
   return (
-    <div className="flex-1 flex flex-col bg-chat-bg">
+    <div className="flex-1 min-h-0 flex flex-col bg-chat-bg">
       {/* Messages */}
       <ScrollArea className="flex-1 p-4">
         <div className="max-w-4xl mx-auto space-y-6">
@@ -62,7 +68,7 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceP
                     : "bg-message-assistant"
                 )}
               >
-                <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
+                <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content || (message.type === 'assistant' ? '…' : '')}</p>
                 {message.files && message.files.length > 0 && (
                   <div className="mt-2 space-y-1">
                     {message.files.map((file, index) => (
@@ -87,6 +93,7 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceP
               )}
             </div>
           ))}
+          <div ref={bottomRef} />
         </div>
       </ScrollArea>
 

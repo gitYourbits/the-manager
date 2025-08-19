@@ -3,7 +3,7 @@ import { ApiClient } from "./api";
 
 type AuthState = {
   accessToken: string | null;
-  user: { id: string; email: string; username: string } | null;
+  user: { id: string; email: string; username: string; is_staff?: boolean } | null;
 };
 
 type AuthContextValue = AuthState & {

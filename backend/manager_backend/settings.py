@@ -66,13 +66,12 @@ INSTALLED_APPS = [
     # New apps scaffolding
     'accounts',
     'common',
-    # 'kb_global',  # legacy disabled
-    # 'kb_personal',  # legacy disabled
     'docs',
     'ingestion',
     'retrieval',
     'memory',
     'orchestrator',
+    'conversations',
     'api',
 ]
 

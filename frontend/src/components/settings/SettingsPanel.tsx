@@ -175,26 +175,31 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
                     </p>
                     <Button
                       variant="outline"
-                      disabled={!user || uploadingGlobal}
+                      disabled={!user || !user.is_staff || uploadingGlobal}
                       onClick={async () => {
-                        try {
-                          setUploadingGlobal(true);
-                          const picker = document.createElement('input');
-                          picker.type = 'file';
-                          picker.multiple = false;
-                          picker.onchange = async () => {
+                        if (!user || !user.is_staff) {
+                          toast({ title: 'Forbidden', description: 'Only staff can upload global documents.', variant: 'destructive' });
+                          return;
+                        }
+                        setUploadingGlobal(true);
+                        const picker = document.createElement('input');
+                        picker.type = 'file';
+                        picker.multiple = false;
+                        picker.onchange = async () => {
+                          try {
                             const file = picker.files?.[0];
                             if (!file) return;
                             await api.uploadDoc({ file, scope: 'global', metadata: {}, tags: [] });
                             toast({ title: 'Upload started', description: 'Ingestion job queued for global doc.' });
                             await refreshDocs();
+                          } catch (e: any) {
+                            const msg = e?.message || 'Unknown error';
+                            toast({ title: msg === 'admin_only' ? 'Forbidden' : 'Upload failed', description: msg, variant: 'destructive' });
+                          } finally {
                             setUploadingGlobal(false);
-                          };
-                          picker.click();
-                        } catch (e: any) {
-                          setUploadingGlobal(false);
-                          toast({ title: 'Upload failed', description: e?.message || 'Unknown error', variant: 'destructive' });
-                        }
+                          }
+                        };
+                        picker.click();
                       }}
                     >
                       <Upload className="w-4 h-4 mr-2" />

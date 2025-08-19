@@ -79,16 +79,43 @@ export class ApiClient {
   }
 
   // Query
-  async runQuery(query: string, opts?: { mode?: string; agentic?: boolean }) {
+  async runQuery(query: string, opts?: { mode?: string; agentic?: boolean; conversation_id?: string }) {
     const body: any = { query };
     if (opts?.mode) body.mode = opts.mode;
     if (typeof opts?.agentic === "boolean") body.agentic = opts.agentic;
+    if (opts?.conversation_id) body.conversation_id = opts.conversation_id;
     const resp = await fetch(`${this.baseUrl}/query/run`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify(body),
     });
     return this.handle<{ answer: string; sources?: any[]; intent?: string; used_memories?: any[]; token_usage?: any; latency_ms?: number }>(resp);
+  }
+
+  // Conversations
+  async listConversations() {
+    const resp = await fetch(`${this.baseUrl}/conversations/`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    return this.handle<Array<{ id: string; title: string; created_at: string; updated_at: string }>>(resp);
+  }
+
+  async createConversation(title: string) {
+    const resp = await fetch(`${this.baseUrl}/conversations/`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ title }),
+    });
+    return this.handle<{ id: string; title: string }>(resp);
+  }
+
+  async getConversation(id: string) {
+    const resp = await fetch(`${this.baseUrl}/conversations/${id}/`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    return this.handle<{ id: string; title: string; messages: Array<{ id: string; role: 'user' | 'assistant'; content: string; created_at: string }> }>(resp);
   }
 
   // Docs

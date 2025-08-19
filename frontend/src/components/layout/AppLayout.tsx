@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
 import { ChatSidebar } from "../chat/ChatSidebar";
@@ -26,23 +26,85 @@ export const AppLayout = () => {
   const [chats, setChats] = useState<Chat[]>([]);
   const [activeChat, setActiveChat] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  // Load conversations for authenticated users
+  useEffect(() => {
+    const load = async () => {
+      if (!user) {
+        setChats([]);
+        setActiveChat(null);
+        return;
+      }
+      try {
+        const list = await api.listConversations();
+        const convs: Chat[] = list.map((c: any) => ({ id: c.id, title: c.title || 'Chat', messages: [], lastActivity: new Date(c.updated_at || c.created_at) }));
+        setChats(convs);
+        if (convs.length > 0) setActiveChat(convs[0].id);
+      } catch (e: any) {
+        toast({ title: 'Failed to load conversations', description: e?.message || 'Unknown error', variant: 'destructive' });
+      }
+    };
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  // Hydrate selected conversation messages on selection
+  useEffect(() => {
+    const hydrate = async () => {
+      if (!user || !activeChat) return;
+      try {
+        const conv = await api.getConversation(activeChat);
+        const msgs: Message[] = (conv.messages || []).map((m: any) => ({
+          id: m.id,
+          content: m.content,
+          type: m.role === 'assistant' ? 'assistant' : 'user',
+          timestamp: new Date(m.created_at),
+        }));
+        setChats(prev => prev.map(c => c.id === activeChat ? { ...c, title: conv.title || c.title, messages: msgs, lastActivity: new Date(conv.updated_at || conv.created_at) } : c));
+      } catch (e: any) {
+        // non-fatal
+      }
+    };
+    void hydrate();
+  }, [activeChat, user?.id]);
 
   const createNewChat = () => {
-    const newChat: Chat = {
-      id: Date.now().toString(),
-      title: 'New Chat',
-      messages: [],
-      lastActivity: new Date(),
+    const doCreate = async () => {
+      try {
+        if (user) {
+          const created = await api.createConversation('New Chat');
+          const newChat: Chat = { id: created.id, title: created.title || 'New Chat', messages: [], lastActivity: new Date() };
+          setChats(prev => [newChat, ...prev]);
+          setActiveChat(newChat.id);
+        } else {
+          const newChat: Chat = { id: Date.now().toString(), title: 'New Chat (local)', messages: [], lastActivity: new Date() };
+          setChats(prev => [newChat, ...prev]);
+          setActiveChat(newChat.id);
+        }
+      } catch (e: any) {
+        toast({ title: 'Failed to create chat', description: e?.message || 'Unknown error', variant: 'destructive' });
+      }
     };
-    setChats(prev => [newChat, ...prev]);
-    setActiveChat(newChat.id);
+    void doCreate();
   };
 
   const deleteChat = (chatId: string) => {
-    setChats(prev => prev.filter(chat => chat.id !== chatId));
-    if (activeChat === chatId) {
-      setActiveChat(null);
-    }
+    const doDelete = async () => {
+      try {
+        if (user) {
+          await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'}/conversations/${chatId}/`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${localStorage.getItem('accessToken') || ''}` },
+          });
+        }
+      } catch {}
+      setChats(prev => prev.filter(chat => chat.id !== chatId));
+      if (activeChat === chatId) {
+        setActiveChat(null);
+      }
+    };
+    void doDelete();
   };
 
   const addMessage = async (content: string, files?: File[], mode?: 'personal' | 'global' | 'blended') => {
@@ -81,8 +143,9 @@ export const AppLayout = () => {
 
     // Call backend /api/query/run
     try {
-      const result = await api.runQuery(content, { mode: mode || 'blended' });
-      const answer = result?.answer || "";
+      setLoading(true);
+      const result = await api.runQuery(content, { mode: mode || 'blended', conversation_id: user ? activeChat : undefined });
+      const answer = result?.answer || result?.text || "";
       const aiMessage: Message = {
         id: (Date.now() + 1).toString(),
         content: answer,
@@ -96,6 +159,8 @@ export const AppLayout = () => {
       ));
     } catch (e: any) {
       toast({ title: 'Query failed', description: e?.message || 'Unknown error', variant: 'destructive' });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -118,6 +183,9 @@ export const AppLayout = () => {
           onSendMessage={addMessage}
           onNewChat={createNewChat}
         />
+        {loading && (
+          <div className="absolute bottom-20 left-1/2 -translate-x-1/2 bg-background/80 border rounded px-3 py-1 text-sm">Generating…</div>
+        )}
       </div>
 
       {showSettings && (
