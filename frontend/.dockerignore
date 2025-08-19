@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+build
+.dist
+.next
+.cache
+coverage
+
+.git
+.gitignore
+*.swp
+.DS_Store

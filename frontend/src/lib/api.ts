@@ -1,0 +1,128 @@
+export type TokenProvider = () => string | null;
+
+const getBaseUrl = (): string => {
+  const fromEnv = import.meta?.env?.VITE_API_BASE_URL as string | undefined;
+  return (fromEnv && fromEnv.trim()) || "http://localhost:8000/api";
+};
+
+export class ApiClient {
+  private readonly baseUrl: string;
+  private readonly getToken: TokenProvider;
+
+  constructor(getToken: TokenProvider) {
+    this.baseUrl = getBaseUrl();
+    this.getToken = getToken;
+  }
+
+  private headers(extra?: HeadersInit): HeadersInit {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const token = this.getToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    return { ...headers, ...(extra || {}) };
+  }
+
+  private async handle<T>(resp: Response): Promise<T> {
+    const isJson = resp.headers.get("content-type")?.includes("application/json");
+    const data = isJson ? await resp.json() : (await resp.text());
+    if (!resp.ok) {
+      const detail = (data as any)?.detail || (data as any)?.error || data;
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    return data as T;
+  }
+
+  // Auth
+  async register(email: string, username: string, password: string) {
+    const resp = await fetch(`${this.baseUrl}/auth/register`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ email, username, password }),
+    });
+    return this.handle(resp);
+  }
+
+  async login(email: string, password: string): Promise<{ access: string; refresh: string }> {
+    const resp = await fetch(`${this.baseUrl}/auth/login`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ email, password }),
+    });
+    return this.handle(resp);
+  }
+
+  async me(): Promise<{ id: string; email: string; username: string }> {
+    const resp = await fetch(`${this.baseUrl}/auth/me`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    return this.handle(resp);
+  }
+
+  // Persona
+  async getPersona(): Promise<{ data: any }> {
+    const resp = await fetch(`${this.baseUrl}/persona`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    return this.handle(resp);
+  }
+
+  async updatePersona(data: any): Promise<{ data: any }> {
+    const resp = await fetch(`${this.baseUrl}/persona`, {
+      method: "PUT",
+      headers: this.headers(),
+      body: JSON.stringify({ data }),
+    });
+    return this.handle(resp);
+  }
+
+  // Query
+  async runQuery(query: string, opts?: { mode?: string; agentic?: boolean }) {
+    const body: any = { query };
+    if (opts?.mode) body.mode = opts.mode;
+    if (typeof opts?.agentic === "boolean") body.agentic = opts.agentic;
+    const resp = await fetch(`${this.baseUrl}/query/run`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(body),
+    });
+    return this.handle<{ answer: string; sources?: any[]; intent?: string; used_memories?: any[]; token_usage?: any; latency_ms?: number }>(resp);
+  }
+
+  // Docs
+  async listDocs(params?: { scope?: "global" | "personal"; status?: string; tag?: string; page?: number }) {
+    const usp = new URLSearchParams();
+    if (params?.scope) usp.set("scope", params.scope);
+    if (params?.status) usp.set("status", params.status);
+    if (params?.tag) usp.set("tag", params.tag);
+    if (params?.page) usp.set("page", String(params.page));
+    const qs = usp.toString();
+    const resp = await fetch(`${this.baseUrl}/docs${qs ? `?${qs}` : ""}`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    return this.handle<{ results: Array<{ id: string; title: string; scope: string; status: string; created_at: string }>; count: number; page: number; num_pages: number }>(resp);
+  }
+
+  async uploadDoc(args: { file?: File; text?: string; scope: "global" | "personal"; metadata?: any; tags?: string[] }) {
+    const form = new FormData();
+    form.set("scope", args.scope);
+    if (args.file) form.set("file", args.file);
+    if (args.text) form.set("text", args.text);
+    if (args.metadata) form.set("metadata", JSON.stringify(args.metadata));
+    if (args.tags) form.set("tags", JSON.stringify(args.tags));
+    const headers: HeadersInit = {};
+    const token = this.getToken();
+    if (token) (headers as any)["Authorization"] = `Bearer ${token}`;
+    const resp = await fetch(`${this.baseUrl}/docs/upload`, {
+      method: "POST",
+      headers,
+      body: form,
+    });
+    return this.handle<{ job_id: string }>(resp);
+  }
+}
+
+
