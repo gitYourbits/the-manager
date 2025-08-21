@@ -117,6 +117,11 @@ def get_relevant(artist_id: str, query: str, top_m: int = 3) -> List[Dict[str, A
 		vec = m.embedding_vector or compute_embedding_for_memory(m)
 		sim = _cosine(qvec, vec)
 		boost = 0.1 if m.type == MemoryType.SHORT_TERM else 0.0
+		try:
+			if bool((m.metadata or {}).get("follow_up", False)):
+				boost += 0.3
+		except Exception:
+			pass
 		combo = 0.7 * sim + 0.3 * (m.salience_score or 0.0) + boost
 		scored.append((combo, {"id": str(m.id), "text": m.content, "score": combo}))
 	scored.sort(key=lambda x: x[0], reverse=True)
@@ -167,5 +172,20 @@ def persist_short_term_and_rollup(artist_id: str, query: str, answer_text: str) 
 			update_salience(mem)
 			# delete old rolled-up shorts
 			MemoryEntry.objects.filter(id__in=[o.id for o in old]).delete()
+
+
+def persist_follow_up(artist_id: str, question_text: str) -> MemoryEntry:
+	"""Persist a follow-up question as a high-importance short-term memory."""
+	with transaction.atomic():
+		mem = MemoryEntry.objects.create(
+			artist_id=artist_id,
+			type=MemoryType.SHORT_TERM,
+			content=f"FOLLOW_UP_QUESTION: {question_text}",
+			metadata={"frequency": 1, "follow_up": True, "explicit_importance": 1.0},
+		)
+		compute_embedding_for_memory(mem)
+		update_salience(mem)
+	logger.info("memory.persist_follow_up | id=%s", mem.id)
+	return mem
 
 

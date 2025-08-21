@@ -155,13 +155,23 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		elif global_text:
 			final_answer = global_text
 		else:
-			final_answer = "insufficient evidence"
+			# Graceful fallback: respond as a knowledgeable manager if no evidence
+			final_answer = client.generate(
+				system_prompt,
+				f"No personal evidence retrieved. Still answer helpfully from general music-industry knowledge. Query: {canonical}"
+			)
 		logger.info("orchestrate | blended | personal_chars=%s global_chars=%s final_label=%s", len(personal_text or ""), len(global_text or ""), "insufficient" if final_answer == "insufficient evidence" else "ok")
 	else:
 		# Non-blended: single pass using computed store_ids
 		logger.info("orchestrate | single | querying stores=%s", store_ids)
 		answer_single = client.respond_with_file_search(system_prompt, user_prompt, store_ids)
-		final_answer = answer_single
+		if not (answer_single and answer_single.strip()):
+			final_answer = client.generate(
+				system_prompt,
+				f"No personal evidence retrieved. Still answer helpfully from general music-industry knowledge. Query: {canonical}"
+			)
+		else:
+			final_answer = answer_single
 		used_store_ids = store_ids[:]
 
 	# Agentic validation (opt-in)
@@ -180,6 +190,19 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		logger.info("orchestrate | agentic_done | score=%s pass=%s", score, agentic_pass)
 
 	latency_ms = int((time.time() - t0) * 1000)
+
+	# Always append a suggestive follow-up question and persist it as memory
+	try:
+		follow_up = OpenAIClient().generate(
+			system_prompt,
+			"Generate ONE short, specific follow-up question that meaningfully advances the user's goal based on the above answer."
+		).strip()
+		if follow_up:
+			final_answer = (final_answer or "").rstrip() + "\n\nFollow-up: " + follow_up
+			from memory.services import persist_follow_up as _persist_fup
+			_persist_fup(artist_id, follow_up)
+	except Exception:
+		pass
 
 	with transaction.atomic():
 		RetrievalLog.objects.create(
