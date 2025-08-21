@@ -59,7 +59,7 @@ def summarize_session(raw_query: str, evidence_texts: List[str], answer_text: st
 		"Summarize this session into 2-4 concise sentences capturing key decisions, constraints, and next steps.\n\n"
 		f"User Query: {raw_query}\n\n"
 		f"Evidence Used: \n- " + "\n- ".join(evidence_texts[:5]) + "\n\n"
-		f"Assistant Answer: {answer_text[:1500]}\n"
+		f"Assistant Answer: {answer_text}\n"
 	)
 	text = client.generate(
 		system_prompt="You produce brief, faithful session summaries.",
@@ -72,7 +72,10 @@ def summarize_session(raw_query: str, evidence_texts: List[str], answer_text: st
 
 def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
 	client = OpenAIClient()
-	vec = client.embed(mem.content)[0]
+	text = mem.content or ""
+	embed_char_budget = int(getattr(settings, "MEMORY_EMBED_CHAR_BUDGET", 8000))
+	text_for_embedding = text[:embed_char_budget]
+	vec = client.embed(text_for_embedding)[0]
 	mem.embedding_vector = vec
 	mem.save(update_fields=["embedding_vector"])
 	logger.info("memory.compute_embedding | id=%s type=%s vec_dim=%s", mem.id, mem.type, len(vec or []))
@@ -142,7 +145,7 @@ def persist_short_term_and_rollup(artist_id: str, query: str, answer_text: str) 
 	st = MemoryEntry.objects.create(
 		artist_id=artist_id,
 		type=MemoryType.SHORT_TERM,
-		content=f"Q: {query}\nA: {answer_text[:1200]}",
+		content=f"Q: {query}\nA: {answer_text}",
 		metadata={"frequency": 1},
 	)
 	compute_embedding_for_memory(st)

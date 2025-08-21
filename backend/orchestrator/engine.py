@@ -90,10 +90,27 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		pass
 
 	system_prompt = build_system_prompt(artist_name, persona)
+
+	# Prepare memory block with full content when short, otherwise balanced tri-slice
+	def _slice_memory_text(text: str, budget: int) -> str:
+		if not text:
+			return ""
+		if budget <= 0:
+			return text
+		if len(text) <= budget:
+			return text
+		third = max(1, budget // 3)
+		start = text[:third]
+		mid_start = max(0, (len(text) // 2) - (third // 2))
+		middle = text[mid_start:mid_start + third]
+		end = text[-third:]
+		return f"{start} … {middle} … {end}"
+
+	PROMPT_MEM_BUDGET = int(getattr(settings, "MEMORY_PROMPT_CHAR_BUDGET", 1500))
 	mem_block = ""
 	if memories:
- 		mem_lines = [f"- {m['text'][:500]}" for m in memories]
- 		mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
+		mem_lines = [f"- {_slice_memory_text(m.get('text',''), PROMPT_MEM_BUDGET)}" for m in memories]
+		mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 	user_prompt = (
 		f"Query: {canonical}\n\n"
 		f"Use the attached vector stores to find evidence. Cite sources at the end." + mem_block
@@ -170,8 +187,8 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 			query=raw_query,
 			intent=intent,
 			used_chunks={"vector_store_ids": used_store_ids or store_ids},
-			used_memories={"ids": [m.get("id") for m in memories]},
-			response_summary=final_answer[:500],
+			used_memories={"items": memories},
+			response_summary=final_answer,
 			token_usage={},
 			latency_ms=latency_ms,
 			agentic_score=agentic_score,

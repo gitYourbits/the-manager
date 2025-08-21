@@ -150,6 +150,28 @@ export class ApiClient {
     });
     return this.handle<{ job_id: string }>(resp);
   }
+
+  async deleteDoc(id: string): Promise<{ ok: boolean }> {
+    const resp = await fetch(`${this.baseUrl}/docs/${id}`, {
+      method: "DELETE",
+      headers: this.headers(),
+    });
+    // Some DRF deletes return 204 without JSON
+    if (resp.status === 204) return { ok: true } as any;
+    return this.handle(resp);
+  }
+
+  // Diagnostics
+  async listVectorStoreFiles(params?: { scope?: "global" | "personal" }) {
+    const usp = new URLSearchParams();
+    if (params?.scope) usp.set("scope", params.scope);
+    const qs = usp.toString();
+    const resp = await fetch(`${this.baseUrl}/diag/vector-store-files${qs ? `?${qs}` : ""}`, {
+      method: "GET",
+      headers: this.headers(),
+    });
+    return this.handle<{ vector_store_id: string; files: Array<{ id: string; status?: string }> }>(resp);
+  }
 }
 
 

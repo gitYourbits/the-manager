@@ -1,4 +1,4 @@
-import { X, Bot, MessageSquare, Upload, Zap, FileText, Globe, User, Palette, Shield, Database } from "lucide-react";
+import { X, Bot, MessageSquare, Upload, Zap, FileText, Globe, User, Palette, Shield, Database, Trash2, ListChecks } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -23,6 +23,9 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
   const [uploadingPersonal, setUploadingPersonal] = useState(false);
   const [globalFiles, setGlobalFiles] = useState<Array<{id: string; title: string; status: string; created_at: string}>>([]);
   const [personalFiles, setPersonalFiles] = useState<Array<{id: string; title: string; status: string; created_at: string}>>([]);
+  const [diagScope, setDiagScope] = useState<"personal" | "global">("personal");
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagData, setDiagData] = useState<{ vector_store_id?: string; files: Array<{ id: string; status?: string }> }>({ files: [] });
 
   const refreshDocs = async () => {
     try {
@@ -33,6 +36,19 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
       setGlobalFiles(g.results || []);
       setPersonalFiles(p.results || []);
     } catch {}
+  };
+
+  const refreshDiagnostics = async (scope: "personal" | "global") => {
+    try {
+      setDiagLoading(true);
+      const res = await api.listVectorStoreFiles({ scope });
+      setDiagData(res);
+    } catch (e: any) {
+      setDiagData({ files: [] });
+      toast({ title: 'Diagnostics failed', description: e?.message || 'Unknown error', variant: 'destructive' });
+    } finally {
+      setDiagLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -219,6 +235,23 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
                               <div className="font-medium">{d.title || d.id}</div>
                               <div className="text-xs text-muted-foreground">{new Date(d.created_at).toLocaleString()} · status: {d.status}</div>
                             </div>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={async () => {
+                                  try {
+                                    await api.deleteDoc(d.id);
+                                    toast({ title: 'Deleted', description: 'Document deletion requested.' });
+                                    await refreshDocs();
+                                  } catch (e: any) {
+                                    toast({ title: 'Delete failed', description: e?.message || 'Unknown error', variant: 'destructive' });
+                                  }
+                                }}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </Button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -286,6 +319,23 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
                             <div>
                               <div className="font-medium">{d.title || d.id}</div>
                               <div className="text-xs text-muted-foreground">{new Date(d.created_at).toLocaleString()} · status: {d.status}</div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={async () => {
+                                  try {
+                                    await api.deleteDoc(d.id);
+                                    toast({ title: 'Deleted', description: 'Document deletion requested.' });
+                                    await refreshDocs();
+                                  } catch (e: any) {
+                                    toast({ title: 'Delete failed', description: e?.message || 'Unknown error', variant: 'destructive' });
+                                  }
+                                }}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </Button>
                             </div>
                           </div>
                         ))}
@@ -491,6 +541,50 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
                   <Button variant="outline" className="w-full">
                     Test Connection
                   </Button>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <ListChecks className="w-5 h-5" />
+                    Diagnostics: Vector Store Files
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Select defaultValue={diagScope} onValueChange={(v) => setDiagScope(v as any)}>
+                      <SelectTrigger className="bg-secondary border-0 w-40">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="personal">Personal</SelectItem>
+                        <SelectItem value="global">Global</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Button variant="outline" onClick={() => refreshDiagnostics(diagScope)} disabled={diagLoading}>
+                      {diagLoading ? 'Loading…' : 'Refresh'}
+                    </Button>
+                  </div>
+
+                  {diagData?.vector_store_id && (
+                    <div className="text-xs text-muted-foreground">Store: {diagData.vector_store_id}</div>
+                  )}
+
+                  <div className="space-y-2">
+                    {diagData.files?.length ? (
+                      diagData.files.map((f) => (
+                        <div key={f.id} className="bg-secondary rounded-lg p-3 text-sm flex items-center justify-between">
+                          <div className="truncate">
+                            <div className="font-medium truncate">{f.id}</div>
+                            {f.status && <div className="text-xs text-muted-foreground">status: {f.status}</div>}
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="bg-secondary rounded-lg p-3 text-sm text-muted-foreground">No files</div>
+                    )}
+                  </div>
                 </CardContent>
               </Card>
 
