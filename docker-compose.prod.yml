@@ -4,7 +4,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     restart: always
-    command: sh -c "python manage.py migrate --noinput && gunicorn manager_backend.wsgi:a>
+    command: sh -c "python manage.py migrate --noinput && gunicorn manager_backend.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 300"
     ports:
       - "127.0.0.1:8080:8000"     # backend only on localhost; Nginx proxies to 8080
     env_file:
@@ -52,6 +52,7 @@ services:
       - redis
     volumes:
       - backend_logs:/app/logs
+
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "yes"]
