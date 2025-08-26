@@ -93,7 +93,8 @@ export const AppLayout = () => {
     const doDelete = async () => {
       try {
         if (user) {
-          await fetch(`${import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'}/conversations/${chatId}/`, {
+          const base = (import.meta.env.VITE_API_BASE_URL && import.meta.env.VITE_API_BASE_URL.trim()) || '/api';
+          await fetch(`${base}/conversations/${chatId}/`, {
             method: 'DELETE',
             headers: { 'Authorization': `Bearer ${localStorage.getItem('accessToken') || ''}` },
           });
