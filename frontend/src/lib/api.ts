@@ -2,7 +2,8 @@ export type TokenProvider = () => string | null;
 
 const getBaseUrl = (): string => {
   const fromEnv = import.meta?.env?.VITE_API_BASE_URL as string | undefined;
-  return (fromEnv && fromEnv.trim()) || "http://localhost:8000/api";
+  // Default to same-origin API to avoid hitting a user's localhost in production
+  return (fromEnv && fromEnv.trim()) || "/api";
 };
 
 export class ApiClient {
