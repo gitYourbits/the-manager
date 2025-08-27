@@ -198,7 +198,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 			"Generate ONE short, specific follow-up question that meaningfully advances the user's goal based on the above answer."
 		).strip()
 		if follow_up:
-			final_answer = (final_answer or "").rstrip() + "\n\n" + follow_up
+			final_answer = (final_answer or "").rstrip() + "\n\nIf you welcome suggestions:\n" + follow_up
 			from memory.services import persist_follow_up as _persist_fup
 			_persist_fup(artist_id, follow_up)
 	except Exception:
