@@ -162,6 +162,14 @@ export class ApiClient {
     return this.handle(resp);
   }
 
+  async reindexDoc(id: string): Promise<{ ok: boolean } | { job_id: string }> {
+    const resp = await fetch(`${this.baseUrl}/docs/reindex/${id}`, {
+      method: "POST",
+      headers: this.headers(),
+    });
+    return this.handle(resp);
+  }
+
   // Diagnostics
   async listVectorStoreFiles(params?: { scope?: "global" | "personal" }) {
     const usp = new URLSearchParams();

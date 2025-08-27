@@ -239,6 +239,24 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                disabled={!user || !user.is_staff}
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.reindexDoc(d.id);
+                                    const msg = (res as any)?.job_id ? 'Reindex started' : 'Reindex requested';
+                                    toast({ title: msg, description: 'Reindexing will refresh the vector store entry.' });
+                                  } catch (e: any) {
+                                    toast({ title: 'Reindex failed', description: e?.message || 'Unknown error', variant: 'destructive' });
+                                  } finally {
+                                    await refreshDocs();
+                                  }
+                                }}
+                              >
+                                <ListChecks className="w-4 h-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
                                 onClick={async () => {
                                   try {
                                     await api.deleteDoc(d.id);
@@ -321,6 +339,23 @@ export const SettingsPanel = ({ onClose }: SettingsPanelProps) => {
                               <div className="text-xs text-muted-foreground">{new Date(d.created_at).toLocaleString()} · status: {d.status}</div>
                             </div>
                             <div className="flex items-center gap-2">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.reindexDoc(d.id);
+                                    const msg = (res as any)?.job_id ? 'Reindex started' : 'Reindex requested';
+                                    toast({ title: msg, description: 'Reindexing will refresh the vector store entry.' });
+                                  } catch (e: any) {
+                                    toast({ title: 'Reindex failed', description: e?.message || 'Unknown error', variant: 'destructive' });
+                                  } finally {
+                                    await refreshDocs();
+                                  }
+                                }}
+                              >
+                                <ListChecks className="w-4 h-4" />
+                              </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
