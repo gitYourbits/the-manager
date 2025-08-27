@@ -191,14 +191,14 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 
 	latency_ms = int((time.time() - t0) * 1000)
 
-	# Always append a suggestive follow-up question and persist it as memory
+	# Always append a suggestive follow-up question and persist it as memory (do not label explicitly)
 	try:
 		follow_up = OpenAIClient().generate(
 			system_prompt,
 			"Generate ONE short, specific follow-up question that meaningfully advances the user's goal based on the above answer."
 		).strip()
 		if follow_up:
-			final_answer = (final_answer or "").rstrip() + "\n\nFollow-up: " + follow_up
+			final_answer = (final_answer or "").rstrip() + "\n\n" + follow_up
 			from memory.services import persist_follow_up as _persist_fup
 			_persist_fup(artist_id, follow_up)
 	except Exception:
