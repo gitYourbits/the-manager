@@ -200,8 +200,8 @@ def run_query_stream(request):
 				yield "event: done\n\n"
 			except Exception as e:
 				yield f"event: error\ndata: {str(e)}\n\n"
-		resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
-		resp['Cache-Control'] = 'no-cache'
+		resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream; charset=utf-8')
+		resp['Cache-Control'] = 'no-cache, no-transform'
 		resp['X-Accel-Buffering'] = 'no'
 		resp['Connection'] = 'keep-alive'
 		return resp

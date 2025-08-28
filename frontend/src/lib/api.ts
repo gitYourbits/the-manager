@@ -100,7 +100,7 @@ export class ApiClient {
     if (opts?.conversation_id) body.conversation_id = opts.conversation_id;
     const resp = await fetch(`${this.baseUrl}/query/stream`, {
       method: "POST",
-      headers: this.headers(),
+      headers: { ...this.headers(), Accept: "text/event-stream" },
       body: JSON.stringify(body),
       signal: opts?.signal,
     });
@@ -123,13 +123,18 @@ export class ApiClient {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buffer.indexOf("\n\n")) !== -1) {
-        const frame = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        if (frame.startsWith("data: ")) {
-          const chunk = frame.slice(6);
-          if (opts?.onChunk) opts.onChunk(chunk);
+      // Robustly parse SSE frames; handle CRLF and multiple lines
+      let splitIndex;
+      while ((splitIndex = buffer.indexOf("\n\n")) !== -1 || (splitIndex = buffer.indexOf("\r\n\r\n")) !== -1) {
+        const sepLen = buffer.startsWith("\r\n") ? 4 : 2;
+        const frame = buffer.slice(0, splitIndex);
+        buffer = buffer.slice(splitIndex + sepLen);
+        const lines = frame.split(/\r?\n/);
+        for (const line of lines) {
+          if (line.startsWith("data: ")) {
+            const chunk = line.slice(6);
+            if (opts?.onChunk) opts.onChunk(chunk);
+          }
         }
       }
     }

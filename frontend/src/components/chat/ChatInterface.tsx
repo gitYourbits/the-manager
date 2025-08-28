@@ -16,12 +16,12 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    bottomRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [chat?.messages.length]);
   // Also scroll on content updates inside the last message for streaming
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chat?.messages[chat?.messages.length - 1]?.content]);
+    bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [chat?.messages && chat.messages.length ? chat.messages[chat.messages.length - 1].content : undefined]);
   if (!chat) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-chat-bg text-center p-8">
