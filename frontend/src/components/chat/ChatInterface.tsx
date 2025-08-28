@@ -13,15 +13,23 @@ interface ChatInterfaceProps {
 }
 
 export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatInterfaceProps) => {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const scrollToBottom = () => {
+    const viewport = wrapperRef.current?.querySelector('[data-radix-scroll-area-viewport]') as HTMLElement | null;
+    if (viewport) {
+      viewport.scrollTop = viewport.scrollHeight;
+    } else {
+      window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' });
+    }
+  };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    requestAnimationFrame(scrollToBottom);
   }, [chat?.messages.length]);
   // Also scroll on content updates inside the last message for streaming
   useEffect(() => {
     const last = chat?.messages && chat.messages[chat.messages.length - 1];
-    if (last && last.type === 'assistant') bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (last && last.type === 'assistant') requestAnimationFrame(scrollToBottom);
   }, [chat?.messages && chat.messages.length ? chat.messages[chat.messages.length - 1].content : undefined]);
   if (!chat) {
     return (
@@ -50,7 +58,8 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-chat-bg">
       {/* Messages */}
-      <ScrollArea className="flex-1 p-4">
+      <div ref={wrapperRef} className="flex-1">
+      <ScrollArea className="h-full p-4">
         <div className="max-w-4xl mx-auto space-y-6">
           {chat.messages.map((message) => (
             <div
@@ -110,9 +119,10 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
               )}
             </div>
           ))}
-          <div ref={bottomRef} />
+          <div />
         </div>
       </ScrollArea>
+      </div>
 
       {/* Input */}
       <div className="border-t border-border p-4">

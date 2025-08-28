@@ -145,7 +145,8 @@ class OpenAIClient:
 				{"role": "user", "content": [{"type": "input_text", "text": user}]}
 			],
 			"tools": [{"type": "file_search"}],
-			"tool_choice": {"type": "file_search"},
+			# Let the model choose whether to call file_search for faster first tokens on simple queries
+			"tool_choice": "auto",
 			"attachments": [{"vector_store_id": vid} for vid in selected_ids],
 		}
 		def _call_primary():
@@ -228,27 +229,45 @@ class OpenAIClient:
 		# Prefer a single store id to satisfy APIs that restrict to 1 per call
 		selected_ids = vector_store_ids[-1:] if vector_store_ids else []
 		try:
-			stream_client = getattr(getattr(self._client, "responses"), "stream")
+			responses_obj = getattr(self._client, "responses")
+			stream_client = getattr(responses_obj, "stream")
 			resp_stream = stream_client(
 				model=self.gen_model,
 				instructions=system,
 				input=[{"role": "user", "content": [{"type": "input_text", "text": user}]}],
 				tools=[{"type": "file_search"}],
-				tool_choice={"type": "file_search"},
+				tool_choice="auto",
 				attachments=[{"vector_store_id": vid} for vid in selected_ids],
 			)
 			for event in resp_stream:
-				etype = getattr(event, "type", "")
-				if etype == "response.output_text.delta":
-					delta = getattr(event, "delta", None)
-					if delta:
-						yield str(delta)
-				elif etype == "response.error":
+				etype = getattr(event, "type", "") or ""
+				# Primary text deltas (SDKs may emit different names)
+				delta = getattr(event, "delta", None)
+				if delta:
+					# Some deltas arrive with etype 'response.output_text.delta' or 'response.delta'
+					yield str(delta)
+					continue
+				# Some SDKs emit structured content on generic 'response.delta'
+				if etype.startswith("response"):
+					data = getattr(event, "data", None)
+					# Try best-effort extraction of text
+					try:
+						if isinstance(data, str) and data:
+							yield data
+							continue
+						content = getattr(data, "output_text", None) or getattr(data, "content", None)
+						if isinstance(content, str) and content:
+							yield content
+							continue
+					except Exception:
+						pass
+				# Explicit error/event
+				if etype == "response.error":
 					err = getattr(event, "error", None)
 					raise Exception(str(err))
 			# Ensure the stream is fully consumed and closed
 			try:
-				_ = resp_stream.get_final_response()
+				_ = getattr(resp_stream, "get_final_response", lambda: None)()
 			except Exception:
 				pass
 		except Exception as e:
