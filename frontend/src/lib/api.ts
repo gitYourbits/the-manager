@@ -100,7 +100,7 @@ export class ApiClient {
     if (opts?.conversation_id) body.conversation_id = opts.conversation_id;
     const resp = await fetch(`${this.baseUrl}/query/stream`, {
       method: "POST",
-      headers: { ...this.headers(), Accept: "text/event-stream" },
+      headers: { ...this.headers(), Accept: "*/*" },
       body: JSON.stringify(body),
       signal: opts?.signal,
     });
