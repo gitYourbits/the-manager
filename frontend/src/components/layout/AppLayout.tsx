@@ -147,15 +147,25 @@ export const AppLayout = () => {
     try {
       setLoading(true);
       const assistantId = (Date.now() + 1).toString();
-      // Add a placeholder assistant message to stream into
-      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, { id: assistantId, content: "", type: 'assistant', timestamp: new Date() }] } : chat));
+      // Add or reuse last assistant placeholder if exists and is empty to avoid DOM churn
+      setChats(prev => prev.map(chat => {
+        if (chat.id !== activeChat) return chat;
+        const msgs = chat.messages;
+        const last = msgs[msgs.length - 1];
+        if (last && last.type === 'assistant' && !last.content) return chat;
+        return { ...chat, messages: [...msgs, { id: assistantId, content: "", type: 'assistant', timestamp: new Date() }] };
+      }));
       let acc = "";
       await api.streamQuery(content, {
         mode: mode || 'blended',
         conversation_id: user ? activeChat : undefined,
         onChunk: (t: string) => {
           acc += t;
-          setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: chat.messages.map(m => m.id === assistantId ? { ...m, content: acc } : m) } : chat));
+          setChats(prev => prev.map(chat => {
+            if (chat.id !== activeChat) return chat;
+            const msgs = chat.messages.map(m => m.type === 'assistant' && !m.content ? { ...m, content: acc } : m);
+            return { ...chat, messages: msgs };
+          }));
         },
       });
       // Force final scroll after completion

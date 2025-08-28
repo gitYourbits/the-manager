@@ -20,7 +20,8 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
   }, [chat?.messages.length]);
   // Also scroll on content updates inside the last message for streaming
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    const last = chat?.messages && chat.messages[chat.messages.length - 1];
+    if (last && last.type === 'assistant') bottomRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [chat?.messages && chat.messages.length ? chat.messages[chat.messages.length - 1].content : undefined]);
   if (!chat) {
     return (

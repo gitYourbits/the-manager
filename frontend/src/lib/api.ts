@@ -103,6 +103,7 @@ export class ApiClient {
       headers: { ...this.headers(), Accept: "*/*" },
       body: JSON.stringify(body),
       signal: opts?.signal,
+      cache: "no-store",
     });
     if (!resp.ok) {
       const text = await resp.text();
@@ -119,24 +120,35 @@ export class ApiClient {
     if (!reader) return;
     const decoder = new TextDecoder();
     let buffer = "";
+    let doneEvent = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       // Robustly parse SSE frames; handle CRLF and multiple lines
-      let splitIndex;
-      while ((splitIndex = buffer.indexOf("\n\n")) !== -1 || (splitIndex = buffer.indexOf("\r\n\r\n")) !== -1) {
-        const sepLen = buffer.startsWith("\r\n") ? 4 : 2;
+      while (true) {
+        const idxLF = buffer.indexOf("\n\n");
+        const idxCRLF = buffer.indexOf("\r\n\r\n");
+        let splitIndex = -1;
+        let sepLen = 2;
+        if (idxLF !== -1 && (idxCRLF === -1 || idxLF < idxCRLF)) { splitIndex = idxLF; sepLen = 2; }
+        else if (idxCRLF !== -1) { splitIndex = idxCRLF; sepLen = 4; }
+        if (splitIndex === -1) break;
         const frame = buffer.slice(0, splitIndex);
         buffer = buffer.slice(splitIndex + sepLen);
         const lines = frame.split(/\r?\n/);
+        let eventType: string | null = null;
         for (const line of lines) {
-          if (line.startsWith("data: ")) {
+          if (line.startsWith("event: ")) eventType = line.slice(7).trim();
+          else if (line.startsWith("data: ")) {
             const chunk = line.slice(6);
+            if (eventType === "done") { doneEvent = true; break; }
             if (opts?.onChunk) opts.onChunk(chunk);
           }
         }
+        if (doneEvent) break;
       }
+      if (doneEvent) break;
     }
   }
 

@@ -159,7 +159,7 @@ def run_query(request):
 	return JsonResponse(result)
 
 
-@api_view(["GET", "POST"]) 
+@api_view(["POST"]) 
 @permission_classes([AllowAny])
 @parser_classes([JSONParser])
 def run_query_stream(request):
@@ -172,16 +172,10 @@ def run_query_stream(request):
 	is_auth = bool(user and user.is_authenticated)
 	artist_id = str(user.id) if is_auth else ""
 	artist_name = (user.username or user.email) if is_auth else "Artist"
-	if request.method == "GET":
-		q = request.GET.get("query", "")
-		mode = request.GET.get("mode", "blended")
-		agentic = request.GET.get("agentic", "false").lower() == "true"
-		conv_id_param = request.GET.get("conversation_id")
-	else:
-		q = request.data.get("query", "")
-		mode = request.data.get("mode", "blended")
-		agentic = bool(request.data.get("agentic", False))
-		conv_id_param = request.data.get("conversation_id")
+	q = request.data.get("query", "")
+	mode = request.data.get("mode", "blended")
+	agentic = bool(request.data.get("agentic", False))
+	conv_id_param = request.data.get("conversation_id")
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
 
 	try:
@@ -190,8 +184,11 @@ def run_query_stream(request):
 			buffer = []
 			try:
 				for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode):
-					buffer.append(str(chunk))
-					yield f"data: {chunk}\n\n"
+					text = str(chunk)
+					buffer.append(text)
+					# emit both data and a keep-alive comment to encourage flush across proxies
+					yield f": keep-alive\n\n"
+					yield f"data: {text}\n\n"
 				# Persist conversation messages at the end if conversation_id provided
 				conv_id_local = conv_id_param
 				if is_auth and conv_id_local:
