@@ -14,8 +14,7 @@ def build_system_prompt(artist: str, persona: Dict[str, Any]) -> str:
         "Speak directly to the user. Avoid meta-commentary about documents or capabilities (e.g., 'given this', 'it appears there are no entries', 'according to provided files').\n"
         "Do not mention internal tools or retrieval steps.\n"
         "Evidence policy: Prefer retrieved evidence and cite doc_id+offsets when available.\n"
-        "If no relevant personal evidence exists, answer from broad domain knowledge; for highly specific personal details, ask the user to upload the relevant document instead of saying 'no context'.\n"
-        "Always end with one helpful, specific follow-up question that advances the user’s goal. Do not label it; just ask the question naturally.\n"
+        "If no relevant personal evidence exists, answer from global evidence and broad domain knowledge; for highly specific personal details, ask the user to upload the relevant document instead of saying 'no context'.\n"
     )
 
 

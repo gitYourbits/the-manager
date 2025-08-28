@@ -220,6 +220,44 @@ class OpenAIClient:
 		logger.warning("openai.respond_with_file_search | falling_back_to_generate")
 		return self.generate(system, user)
 
+	def iter_file_search(self, system: str, user: str, vector_store_ids: List[str]):
+		"""Yield text deltas using Responses API streaming; gracefully fall back to one-shot.
+
+		This yields plain text chunks (not SSE-framed). Callers can wrap as needed.
+		"""
+		# Prefer a single store id to satisfy APIs that restrict to 1 per call
+		selected_ids = vector_store_ids[-1:] if vector_store_ids else []
+		try:
+			stream_client = getattr(getattr(self._client, "responses"), "stream")
+			resp_stream = stream_client(
+				model=self.gen_model,
+				instructions=system,
+				input=[{"role": "user", "content": [{"type": "input_text", "text": user}]}],
+				tools=[{"type": "file_search"}],
+				tool_choice={"type": "file_search"},
+				attachments=[{"vector_store_id": vid} for vid in selected_ids],
+			)
+			for event in resp_stream:
+				etype = getattr(event, "type", "")
+				if etype == "response.output_text.delta":
+					delta = getattr(event, "delta", None)
+					if delta:
+						yield str(delta)
+				elif etype == "response.error":
+					err = getattr(event, "error", None)
+					raise Exception(str(err))
+			# Ensure the stream is fully consumed and closed
+			try:
+				_ = resp_stream.get_final_response()
+			except Exception:
+				pass
+		except Exception as e:
+			# Fall back to non-streaming one-shot path so users still get an answer
+			logger.warning("iter_file_search streaming failed; falling back to one-shot: %s", e)
+			text = self.respond_with_file_search(system, user, vector_store_ids)
+			if text:
+				yield text
+
 	# ---------- embeddings / generate (existing) ----------
 	def embed(self, text: _Text) -> List[List[float]]:
 		inputs: List[str]

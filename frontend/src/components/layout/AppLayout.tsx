@@ -142,22 +142,21 @@ export const AppLayout = () => {
       }
     }
 
-    // Call backend /api/query/run
+    // Call backend streaming endpoint
     try {
       setLoading(true);
-      const result = await api.runQuery(content, { mode: mode || 'blended', conversation_id: user ? activeChat : undefined });
-      const answer = result?.answer || result?.text || "";
-      const aiMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        content: answer,
-        type: 'assistant',
-        timestamp: new Date(),
-      };
-      setChats(prev => prev.map(chat => 
-        chat.id === activeChat 
-          ? { ...chat, messages: [...chat.messages, aiMessage] }
-          : chat
-      ));
+      const assistantId = (Date.now() + 1).toString();
+      // Add a placeholder assistant message to stream into
+      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, { id: assistantId, content: "", type: 'assistant', timestamp: new Date() }] } : chat));
+      let acc = "";
+      await api.streamQuery(content, {
+        mode: mode || 'blended',
+        conversation_id: user ? activeChat : undefined,
+        onChunk: (t: string) => {
+          acc += t;
+          setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: chat.messages.map(m => m.id === assistantId ? { ...m, content: acc } : m) } : chat));
+        },
+      });
     } catch (e: any) {
       toast({ title: 'Query failed', description: e?.message || 'Unknown error', variant: 'destructive' });
     } finally {
@@ -183,10 +182,8 @@ export const AppLayout = () => {
           chat={currentChat}
           onSendMessage={addMessage}
           onNewChat={createNewChat}
+          loading={loading}
         />
-        {loading && (
-          <div className="absolute bottom-20 left-1/2 -translate-x-1/2 bg-background/80 border rounded px-3 py-1 text-sm">Generating…</div>
-        )}
       </div>
 
       {showSettings && (

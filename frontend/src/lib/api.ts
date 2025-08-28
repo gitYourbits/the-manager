@@ -93,6 +93,48 @@ export class ApiClient {
     return this.handle<{ answer: string; sources?: any[]; intent?: string; used_memories?: any[]; token_usage?: any; latency_ms?: number }>(resp);
   }
 
+  async streamQuery(query: string, opts?: { mode?: string; agentic?: boolean; conversation_id?: string; onChunk?: (t: string) => void; signal?: AbortSignal }) {
+    const body: any = { query };
+    if (opts?.mode) body.mode = opts.mode;
+    if (typeof opts?.agentic === "boolean") body.agentic = opts.agentic;
+    if (opts?.conversation_id) body.conversation_id = opts.conversation_id;
+    const resp = await fetch(`${this.baseUrl}/query/stream`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(body),
+      signal: opts?.signal,
+    });
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(text || `HTTP ${resp.status}`);
+    }
+    const ctype = resp.headers.get("content-type") || "";
+    if (ctype.includes("application/json")) {
+      const data = await resp.json().catch(async () => ({ answer: await resp.text() }));
+      const answer = (data as any)?.answer || (data as any)?.text || "";
+      if (answer && opts?.onChunk) opts.onChunk(answer);
+      return;
+    }
+    const reader = resp.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        if (frame.startsWith("data: ")) {
+          const chunk = frame.slice(6);
+          if (opts?.onChunk) opts.onChunk(chunk);
+        }
+      }
+    }
+  }
+
   // Conversations
   async listConversations() {
     const resp = await fetch(`${this.baseUrl}/conversations/`, {

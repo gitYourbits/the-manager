@@ -1,4 +1,5 @@
 from django.http import JsonResponse, HttpRequest
+from django.http import StreamingHttpResponse
 from ingestion.tasks import ingest_global, ingest_personal, delete_document_remote
 from rest_framework.decorators import api_view, permission_classes, parser_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
@@ -152,6 +153,52 @@ def run_query(request):
 		except Conversation.DoesNotExist:
 			pass
 	return JsonResponse(result)
+
+
+@api_view(["POST"]) 
+@permission_classes([AllowAny])
+@parser_classes([JSONParser])
+def run_query_stream(request):
+	"""SSE-like streaming endpoint for token-by-token responses.
+
+	Returns text/event-stream with incremental chunks as `data: <text>\n\n`.
+	Falls back to one-shot JSON on error for robustness.
+	"""
+	user = getattr(request, 'user', None)
+	is_auth = bool(user and user.is_authenticated)
+	artist_id = str(user.id) if is_auth else ""
+	artist_name = (user.username or user.email) if is_auth else "Artist"
+	q = request.data.get("query", "")
+	mode = request.data.get("mode", "blended")
+	agentic = bool(request.data.get("agentic", False))
+	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
+
+	try:
+		from orchestrator.engine import orchestrate_answer_stream
+		def event_stream():
+			buffer = []
+			try:
+				for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode):
+					buffer.append(str(chunk))
+					yield f"data: {chunk}\n\n"
+				# Persist conversation messages at the end if conversation_id provided
+				conv_id = request.data.get("conversation_id")
+				if is_auth and conv_id:
+					try:
+						conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
+						Message.objects.create(conversation=conv, role='user', content=q)
+						Message.objects.create(conversation=conv, role='assistant', content="".join(buffer))
+					except Conversation.DoesNotExist:
+						pass
+				yield "event: done\n\n"
+			except Exception as e:
+				yield f"event: error\ndata: {str(e)}\n\n"
+		return StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+	except Exception:
+		# fallback to non-streaming
+		from orchestrator.engine import orchestrate_answer
+		result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic)
+		return JsonResponse(result)
 
 
 @api_view(["GET"]) 

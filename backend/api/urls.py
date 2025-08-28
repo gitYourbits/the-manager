@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import health, docs_upload, docs_list, docs_delete, docs_reindex, run_query, diag_list_store_files
+from .views import health, docs_upload, docs_list, docs_delete, docs_reindex, run_query, run_query_stream, diag_list_store_files
 from rest_framework.routers import DefaultRouter
 from memory.views import MemoryViewSet
 from accounts.views import RegisterView, LoginView, MeView
@@ -21,6 +21,7 @@ urlpatterns = [
 	path('docs/<uuid:doc_id>', docs_delete, name='docs-delete'),
 	# Query
 	path('query/run', run_query, name='query-run'),
+	path('query/stream', run_query_stream, name='query-stream'),
     # Diagnostics
     path('diag/vector-store-files', diag_list_store_files, name='diag-vector-store-files'),
 ]

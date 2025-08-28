@@ -230,3 +230,108 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 
+def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended"):
+	"""Yield answer chunks while mirroring orchestrate_answer logic, then persist logs/memories.
+
+	Yields plain text chunks intended to be wrapped by an SSE response.
+	"""
+	start_time = time.time()
+	intent = classify_intent(raw_query)
+	canonical = rewrite_query(raw_query)
+	logger.info("orchestrate_stream | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
+
+	client = OpenAIClient()
+	store_ids = _vector_store_ids_for_mode(artist_id, mode)
+	memories = []
+	if getattr(settings, "MEMORY_ENABLED", True):
+		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
+	logger.info("orchestrate_stream | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
+
+	system_prompt = build_system_prompt(artist_name, persona)
+
+	def _slice_memory_text(text: str, budget: int) -> str:
+		if not text:
+			return ""
+		if budget <= 0 or len(text) <= budget:
+			return text
+		third = max(1, budget // 3)
+		start = text[:third]
+		mid_start = max(0, (len(text) // 2) - (third // 2))
+		middle = text[mid_start:mid_start + third]
+		end = text[-third:]
+		return f"{start} … {middle} … {end}"
+
+	PROMPT_MEM_BUDGET = int(getattr(settings, "MEMORY_PROMPT_CHAR_BUDGET", 1500))
+	mem_block = ""
+	if memories:
+		mem_lines = [f"- {_slice_memory_text(m.get('text',''), PROMPT_MEM_BUDGET)}" for m in memories]
+		mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
+	user_prompt = (
+		f"Query: {canonical}\n\nUse the attached vector stores to find evidence. Cite sources at the end." + mem_block
+	)
+
+	final_answer_parts: List[str] = []
+	used_store_ids: List[str] = []
+
+	def _stream_from_store(vsid: str):
+		for delta in client.iter_file_search(system_prompt, user_prompt, [vsid]):
+			final_answer_parts.append(str(delta))
+			yield str(delta)
+
+	if mode == "blended":
+		personal_ids = _vector_store_ids_for_mode(artist_id, "personal")
+		global_ids = _vector_store_ids_for_mode(artist_id, "global")
+		personal_id = personal_ids[-1] if personal_ids else None
+		global_id = global_ids[-1] if global_ids else None
+		logger.info("orchestrate_stream | blended | personal_id=%s global_id=%s", personal_id, global_id)
+		if personal_id:
+			used_store_ids.append(personal_id)
+			yield "Personal evidence:\n"
+			yield from _stream_from_store(personal_id)
+		if global_id:
+			used_store_ids.append(global_id)
+			yield "\n\nGlobal evidence:\n"
+			yield from _stream_from_store(global_id)
+	else:
+		# Single pass
+		logger.info("orchestrate_stream | single | stores=%s", store_ids)
+		for sid in store_ids[-1:]:
+			used_store_ids.append(sid)
+			yield from _stream_from_store(sid)
+
+	# Follow-up at the end (not streamed from model while composing main answer)
+	try:
+		follow_up = OpenAIClient().generate(
+			system_prompt,
+			"Generate ONE short, specific follow-up question that meaningfully advances the user's goal based on the above answer."
+		).strip()
+		if follow_up:
+			msg = "\n\nIf you welcome suggestions:\n" + follow_up
+			final_answer_parts.append(msg)
+			yield msg
+	except Exception:
+		pass
+
+	latency_ms = int((time.time() - start_time) * 1000)
+	final_answer = "".join(final_answer_parts).strip()
+	# Persist logs and memories
+	try:
+		with transaction.atomic():
+			RetrievalLog.objects.create(
+				artist_id=artist_id,
+				query=raw_query,
+				intent=intent,
+				used_chunks={"vector_store_ids": used_store_ids or store_ids},
+				used_memories={"items": memories},
+				response_summary=final_answer,
+				token_usage={},
+				latency_ms=latency_ms,
+			)
+		from memory.services import persist_episodic_after_answer, persist_short_term_and_rollup
+		persist_episodic_after_answer(artist_id, raw_query, [], final_answer)
+		persist_short_term_and_rollup(artist_id, raw_query, final_answer)
+	except Exception:
+		pass
+	logger.info("orchestrate_stream | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
+
+

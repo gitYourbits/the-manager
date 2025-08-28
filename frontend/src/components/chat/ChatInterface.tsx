@@ -9,9 +9,10 @@ interface ChatInterfaceProps {
   chat?: Chat;
   onSendMessage: (content: string, files?: File[]) => void;
   onNewChat: () => void;
+  loading?: boolean;
 }
 
-export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceProps) => {
+export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatInterfaceProps) => {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -68,7 +69,18 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceP
                     : "bg-message-assistant"
                 )}
               >
-                <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content || (message.type === 'assistant' ? '…' : '')}</p>
+                {message.type === 'assistant' && !message.content ? (
+                  <div className="flex items-center gap-1 text-sm">
+                    <span className="sr-only">Generating</span>
+                    <div className="flex items-center gap-1 text-foreground/80">
+                      <span className="w-2 h-2 rounded-full bg-current animate-bounce" style={{ animationDelay: '0ms' }} />
+                      <span className="w-2 h-2 rounded-full bg-current animate-bounce" style={{ animationDelay: '150ms' }} />
+                      <span className="w-2 h-2 rounded-full bg-current animate-bounce" style={{ animationDelay: '300ms' }} />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
+                )}
                 {message.files && message.files.length > 0 && (
                   <div className="mt-2 space-y-1">
                     {message.files.map((file, index) => (
@@ -81,9 +93,18 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat }: ChatInterfaceP
                     ))}
                   </div>
                 )}
-                <p className="text-xs opacity-50 mt-2">
-                  {message.timestamp.toLocaleTimeString()}
-                </p>
+                <div className="flex items-center gap-2 mt-2">
+                  <p className="text-xs opacity-50">
+                    {message.timestamp.toLocaleTimeString()}
+                  </p>
+                  {message.type === 'assistant' && loading && !message.content && (
+                    <div className="flex items-center gap-1 text-foreground/50">
+                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" style={{ animationDelay: '0ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" style={{ animationDelay: '150ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" style={{ animationDelay: '300ms' }} />
+                    </div>
+                  )}
+                </div>
               </div>
 
               {message.type === 'user' && (
