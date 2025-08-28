@@ -150,6 +150,10 @@ def run_query(request):
 			conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
 			Message.objects.create(conversation=conv, role='user', content=q)
 			Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
+			# Persist a better title once the first exchange completes
+			if not (conv.title and conv.title.strip()):
+				conv.title = (q or "").strip()[:30] + ("..." if len((q or "").strip()) > 30 else "")
+				conv.save(update_fields=["title"])
 		except Conversation.DoesNotExist:
 			pass
 	return JsonResponse(result)
@@ -182,18 +186,25 @@ def run_query_stream(request):
 					buffer.append(str(chunk))
 					yield f"data: {chunk}\n\n"
 				# Persist conversation messages at the end if conversation_id provided
-				conv_id = request.data.get("conversation_id")
-				if is_auth and conv_id:
+				conv_id_local = request.data.get("conversation_id")
+				if is_auth and conv_id_local:
 					try:
-						conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
+						conv = Conversation.objects.get(id=conv_id_local, owner_id=user.id)
 						Message.objects.create(conversation=conv, role='user', content=q)
 						Message.objects.create(conversation=conv, role='assistant', content="".join(buffer))
+						if not (conv.title and conv.title.strip()):
+							conv.title = (q or "").strip()[:30] + ("..." if len((q or "").strip()) > 30 else "")
+							conv.save(update_fields=["title"])
 					except Conversation.DoesNotExist:
 						pass
 				yield "event: done\n\n"
 			except Exception as e:
 				yield f"event: error\ndata: {str(e)}\n\n"
-		return StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+		resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+		resp['Cache-Control'] = 'no-cache'
+		resp['X-Accel-Buffering'] = 'no'
+		resp['Connection'] = 'keep-alive'
+		return resp
 	except Exception:
 		# fallback to non-streaming
 		from orchestrator.engine import orchestrate_answer

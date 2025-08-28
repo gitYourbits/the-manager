@@ -18,6 +18,10 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chat?.messages.length]);
+  // Also scroll on content updates inside the last message for streaming
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chat?.messages[chat?.messages.length - 1]?.content]);
   if (!chat) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-chat-bg text-center p-8">
@@ -93,18 +97,9 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
                     ))}
                   </div>
                 )}
-                <div className="flex items-center gap-2 mt-2">
-                  <p className="text-xs opacity-50">
-                    {message.timestamp.toLocaleTimeString()}
-                  </p>
-                  {message.type === 'assistant' && loading && !message.content && (
-                    <div className="flex items-center gap-1 text-foreground/50">
-                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" style={{ animationDelay: '0ms' }} />
-                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" style={{ animationDelay: '150ms' }} />
-                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" style={{ animationDelay: '300ms' }} />
-                    </div>
-                  )}
-                </div>
+                <p className="text-xs opacity-50 mt-2">
+                  {message.timestamp.toLocaleTimeString()}
+                </p>
               </div>
 
               {message.type === 'user' && (

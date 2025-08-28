@@ -125,7 +125,8 @@ export const AppLayout = () => {
             ...chat, 
             messages: [...chat.messages, userMessage],
             lastActivity: new Date(),
-            title: chat.messages.length === 0 ? content.slice(0, 30) + '...' : chat.title
+            // Keep title unchanged here; we'll set it after first assistant reply and persist on server
+            title: chat.title
           }
         : chat
     ));
@@ -157,6 +158,8 @@ export const AppLayout = () => {
           setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: chat.messages.map(m => m.id === assistantId ? { ...m, content: acc } : m) } : chat));
         },
       });
+      // After stream completes, if this chat still has no title, set a local title once based on the user's first message
+      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, title: chat.title || (content.slice(0, 30) + (content.length > 30 ? '...' : '')) } : chat));
     } catch (e: any) {
       toast({ title: 'Query failed', description: e?.message || 'Unknown error', variant: 'destructive' });
     } finally {
