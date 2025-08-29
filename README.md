@@ -62,6 +62,27 @@ No frontend in this repo. A minimal React/Vite UI can be added later.
 
 ---
 
+## Memory system now, just for reference:
+
+Primary behavior:
+- Scope: memories are strictly tenant‑scoped by artist_id at query and DB layers; no cross‑user mixing.
+- Types used: short‑term and episodic (full content stored; no truncation at rest). Long‑term optional, unchanged.
+- Selection: we retrieve top‑k relevant memories (semantic match on the canonicalized query) and now explicitly boost the most recent follow_up=true item so “yes / do it / that one” style turns bind to the prior suggestion.
+- Prompting: each memory is injected as a concise tri‑slice (start/middle/end) up to MEMORY_PROMPT_CHAR_BUDGET, preserving full meaning while controlling token load.
+Generation: Responses API with tool_choice=auto; memories are provided alongside the user prompt and vector‑store attachments.
+
+Why it’s production‑grade:
+- Isolation: every query filters by artist_id; vector stores are also per‑user (and separate global) with explicit IDs, so evidence and memories cannot bleed across users.
+- Completeness without bloat: full memories are stored; only embedding inputs are budgeted. Prompt slices keep latency predictable.
+- Recency/intent alignment: boosted inclusion of the latest follow‑up resolves short acknowledgements immediately after a suggestion.
+- Observability: RetrievalLog records used memories, stores, latency; easy to audit and tune.
+- Robust persistence: follow‑ups are saved as high‑importance short‑term memories and participate in future retrieval; no truncation in DB.
+- Failure safety: if retrieval yields little, we still answer gracefully from general knowledge (and log that path), without impacting stored memories.
+
+In short: scoped, full‑fidelity storage; relevance + recency‑aware selection (with follow‑up boost); budgeted prompt injection; and auditable logs—fast, accurate, and safe.
+
+---
+
 ## API
 Auth
 - POST `/api/auth/register`
@@ -159,7 +180,17 @@ curl -X DELETE http://localhost:8000/api/docs/<id> \
 
 ## Roadmap (optional)
 - Optional query fusion (subqueries fan-out and fusion) for hard queries
+- Knowledge Graph and Memory Graph for complete awareness
 - Admin tooling for store/file introspection and cleanup
+
+---
+
+### Few notes (for streaming, in future enhancements):-
+
+- Responses API remains the primary model call server-side; only the transport to the UI is non-streaming now.
+- All other flows remain intact: ingestion, delete, diagnostics, blended/personal/global, memories, admin, logging.
+- Chat naming is robust: the server names the conversation after the first assistant reply if current title is default/blank; the UI mirrors locally if needed.
+**- If I want streaming re-enabled later, we can revisit the UI update loop with a tiny virtualization/throttle. For now, this gives you a stable, production-grade UX.**
 
 ---
 

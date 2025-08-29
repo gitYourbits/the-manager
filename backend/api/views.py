@@ -150,8 +150,9 @@ def run_query(request):
 			conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
 			Message.objects.create(conversation=conv, role='user', content=q)
 			Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
-			# Persist a better title once the first exchange completes
-			if not (conv.title and conv.title.strip()):
+			# Persist a better title once the first exchange completes. If current title is default-ish, replace it.
+			current_title = (conv.title or "").strip()
+			if not current_title or current_title.lower() in {"new chat", "chat", "untitled"}:
 				conv.title = (q or "").strip()[:30] + ("..." if len((q or "").strip()) > 30 else "")
 				conv.save(update_fields=["title"])
 		except Conversation.DoesNotExist:

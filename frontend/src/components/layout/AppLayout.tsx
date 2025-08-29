@@ -61,7 +61,8 @@ export const AppLayout = () => {
           type: m.role === 'assistant' ? 'assistant' : 'user',
           timestamp: new Date(m.created_at),
         }));
-        setChats(prev => prev.map(c => c.id === activeChat ? { ...c, title: conv.title || c.title, messages: msgs, lastActivity: new Date(conv.updated_at || conv.created_at) } : c));
+        const lastTs = msgs.length > 0 ? msgs[msgs.length - 1].timestamp : new Date();
+        setChats(prev => prev.map(c => c.id === activeChat ? { ...c, title: conv.title || c.title, messages: msgs, lastActivity: lastTs } : c));
       } catch (e: any) {
         // non-fatal
       }
@@ -143,41 +144,13 @@ export const AppLayout = () => {
       }
     }
 
-    // Call backend streaming endpoint
+    // Call backend non-streaming endpoint (primary)
     try {
       setLoading(true);
-      const assistantId = (Date.now() + 1).toString();
-      // Add or reuse last assistant placeholder if exists and is empty to avoid DOM churn
-      setChats(prev => prev.map(chat => {
-        if (chat.id !== activeChat) return chat;
-        const msgs = chat.messages;
-        const last = msgs[msgs.length - 1];
-        if (last && last.type === 'assistant' && !last.content) return chat;
-        return { ...chat, messages: [...msgs, { id: assistantId, content: "", type: 'assistant', timestamp: new Date() }] };
-      }));
-      let acc = "";
-      let scheduled = false;
-      const flush = () => {
-        setChats(prev => prev.map(chat => {
-          if (chat.id !== activeChat) return chat;
-          const updated = chat.messages.map(m => (m.id === assistantId ? { ...m, content: acc } : m));
-          return { ...chat, messages: updated };
-        }));
-        scheduled = false;
-      };
-      await api.streamQuery(content, {
-        mode: mode || 'blended',
-        conversation_id: user ? activeChat : undefined,
-        onChunk: (t: string) => {
-          acc += t;
-          if (!scheduled) {
-            scheduled = true;
-            if (typeof requestAnimationFrame !== 'undefined') requestAnimationFrame(flush); else setTimeout(flush, 16);
-          }
-        },
-      });
-      // Ensure final flush and scroll after stream completion
-      flush();
+      const resp = await api.runQuery(content, { mode: mode || 'blended', conversation_id: user ? activeChat : undefined });
+      const answer = resp?.answer || "";
+      const aiMsg: Message = { id: (Date.now()+1).toString(), content: answer, type: 'assistant', timestamp: new Date() };
+      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, aiMsg] } : chat));
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' }), 0);
       // After stream completes, if this chat still has no title, set a local title once based on the user's first message
       setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, title: chat.title || (content.slice(0, 30) + (content.length > 30 ? '...' : '')) } : chat));

@@ -157,8 +157,8 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 			used_store_ids.append(global_id)
 		if personal_text and global_text:
 			final_answer = (
-				"Personal evidence:\n" + personal_text.strip() + "\n\n" +
-				"Global evidence:\n" + global_text.strip()
+				personal_text.strip() + "\n\n" +
+				global_text.strip()
 			)
 		elif personal_text:
 			final_answer = personal_text
