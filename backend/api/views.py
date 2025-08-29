@@ -196,7 +196,8 @@ def run_query_stream(request):
 						conv = Conversation.objects.get(id=conv_id_local, owner_id=user.id)
 						Message.objects.create(conversation=conv, role='user', content=q)
 						Message.objects.create(conversation=conv, role='assistant', content="".join(buffer))
-						if not (conv.title and conv.title.strip()):
+						# Name only if still default-ish (e.g., "New Chat"), avoid renaming custom titles
+						if not (conv.title and conv.title.strip()) or conv.title.strip().lower() in {"new chat", "chat", "untitled"}:
 							conv.title = (q or "").strip()[:30] + ("..." if len((q or "").strip()) > 30 else "")
 							conv.save(update_fields=["title"])
 					except Conversation.DoesNotExist:

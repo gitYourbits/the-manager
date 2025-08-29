@@ -47,8 +47,9 @@ sudo rsync -a dist/ /var/www/the-manager/
 
 Why: the SPA must call the backend at your domain over HTTPS.
 
-## 3) Nginx configuration (with www → apex redirect)
-Create `/etc/nginx/sites-available/the-manager` with two server blocks:
+## 3) Nginx configuration
+Create `/etc/nginx/sites-available/the-manager` with http, https (main), and www redirect srever blocks
+([impo]: complete configurations are on the server, **Update** it from there):
 ```nginx
 # 1) Redirect www → apex (HTTP)
 server {
@@ -275,21 +276,31 @@ sudo tail -f /var/log/nginx/error.log
 
 ## 10) Updating in the future
 
-### Backend updates
+### Backend updates after pulling changes
+
+Fresh build and restart:
 ```bash
 cd /opt/the-manager
-git pull
-docker compose -f docker-compose.prod.yml up -d --build
-# If migrations are added:
-docker compose -f docker-compose.prod.yml exec backend python manage.py migrate
+docker compose -f docker-compose.prod.yml build backend worker beat
+docker compose -f docker-compose.prod.yml up -d backend worker beat
 ```
 
-### Frontend updates
+Simple start/stop (up/down) containers:
 ```bash
-cd /opt/the-manager/frontend
-docker run --rm -e VITE_API_BASE_URL=https://aiworldsystem.com/api \
-  -v $PWD:/app -w /app node:20 bash -lc "npm ci && npm run build"
-sudo rsync -a dist/ /var/www/the-manager/
+sudo systemctl restart/stop the-manager.service
+```
+
+### Frontend updates after pulling changes
+```bash
+cd /opt/the-manager
+
+# Build fresh assets
+docker run --rm -v "$PWD/frontend:/app" -w /app node:20 bash -lc "npm ci && npm run build"
+
+# Deploy to Nginx doc root
+sudo rsync -a --delete frontend/dist/ /var/www/the-manager/
+
+# Reload Nginx
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -329,4 +340,17 @@ gzip -dc /opt/the-manager/backup-YYYY-MM-DD.sql.gz | \
 - Certbot fails: DNS must be correct and ports 80/443 open; rerun with `--nginx`.
 - 502/504 from `/api/`: check `docker compose ... logs backend` and `/var/log/nginx/error.log`.
 
+Where are logs in production?
+- Using prod compose, logs are in the named volume mounted at /app/logs inside the container (not in your repo folder).
 
+Check/view logs:
+```bash
+cd /opt/the-manager
+docker compose -f docker-compose.prod.yml exec backend sh -lc 'ls -la /app/logs && tail -n 100 /app/logs/ai_manager.log | cat'
+```
+
+If you prefer logs on the host filesystem, change the prod compose volumes to:
+- backend/worker/beat: - ./backend/logs:/app/logs (then docker compose -f docker-compose.prod.yml up -d)
+
+Dev note:
+- In dev compose, /app is bind‑mounted, so logs appear on host at backend/logs/ai_manager.log.

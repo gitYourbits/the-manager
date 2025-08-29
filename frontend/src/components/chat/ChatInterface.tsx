@@ -56,10 +56,10 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-chat-bg">
+    <div className="flex-1 min-h-0 flex flex-col bg-chat-bg overflow-y-auto">
       {/* Messages */}
-      <div ref={wrapperRef} className="flex-1">
-      <ScrollArea className="h-full p-4">
+      <div ref={wrapperRef} className="flex-1 overflow-y-auto">
+      <ScrollArea className="h-full p-4" type="auto">
         <div className="max-w-4xl mx-auto space-y-6">
           {chat.messages.map((message) => (
             <div
