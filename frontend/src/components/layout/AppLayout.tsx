@@ -120,17 +120,17 @@ export const AppLayout = () => {
       files,
     };
 
-    setChats(prev => prev.map(chat => 
-      chat.id === activeChat 
-        ? { 
-            ...chat, 
-            messages: [...chat.messages, userMessage],
-            lastActivity: new Date(),
-            // Keep title unchanged here; we'll set it after first assistant reply and persist on server
-            title: chat.title
-          }
-        : chat
-    ));
+    setChats(prev => prev.map(chat => {
+      if (chat.id !== activeChat) return chat;
+      const defaultish = !chat.title || ["new chat","chat","untitled"].includes(chat.title.trim().toLowerCase());
+      const nextTitle = defaultish ? (content.slice(0, 30) + (content.length > 30 ? '...' : '')) : chat.title;
+      return {
+        ...chat,
+        messages: [...chat.messages, userMessage],
+        lastActivity: new Date(),
+        title: nextTitle,
+      };
+    }));
 
     // If files attached, enqueue uploads to personal KB (non-blocking)
     if (files && files.length > 0) {
@@ -159,8 +159,12 @@ export const AppLayout = () => {
         return { ...chat, messages: msgs };
       }));
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' }), 0);
-      // After stream completes, if this chat still has no title, set a local title once based on the user's first message
-      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, title: chat.title || (content.slice(0, 30) + (content.length > 30 ? '...' : '')) } : chat));
+      // Ensure local title reflects server logic if it was default-ish
+      setChats(prev => prev.map(chat => {
+        if (chat.id !== activeChat) return chat;
+        const defaultish = !chat.title || ["new chat","chat","untitled"].includes(chat.title.trim().toLowerCase());
+        return defaultish ? { ...chat, title: (content.slice(0, 30) + (content.length > 30 ? '...' : '')) } : chat;
+      }));
     } catch (e: any) {
       toast({ title: 'Query failed', description: e?.message || 'Unknown error', variant: 'destructive' });
     } finally {

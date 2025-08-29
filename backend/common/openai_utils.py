@@ -134,25 +134,24 @@ class OpenAIClient:
 	# ---------- File Search via Chat tools ----------
 	def respond_with_file_search(self, system: str, user: str, vector_store_ids: List[str]) -> str:
 		"""Use Responses API File Search; fallback to Assistants Threads/Runs when needed."""
-		# Primary: Responses API with top-level attachments for vector stores (SDK 1.99+)
+		# Primary: Responses API with tool_resources.file_search.vector_store_ids
 		# Some orgs/APIs accept only a single vector store id per request. Prefer personal store when blended.
 		selected_ids = vector_store_ids[-1:] if vector_store_ids else []
 		logger.info("openai.respond_with_file_search | attempting responses | store_ids=%s selected=%s", vector_store_ids, selected_ids)
-		primary_kwargs: Dict[str, Any] = {
+		base_kwargs: Dict[str, Any] = {
 			"model": self.gen_model,
 			"instructions": system,
 			"input": [
 				{"role": "user", "content": [{"type": "input_text", "text": user}]}
 			],
 			"tools": [{"type": "file_search"}],
-			# Let the model choose whether to call file_search for faster first tokens on simple queries
 			"tool_choice": "auto",
-			"attachments": [{"vector_store_id": vid} for vid in selected_ids],
 		}
-		def _call_primary():
-			return self._client.responses.create(**primary_kwargs)
+		# First try: top-level tool_resources (newer SDKs)
 		try:
-			resp = self._with_retry(_call_primary)
+			kwargs1 = dict(base_kwargs)
+			kwargs1["tool_resources"] = {"file_search": {"vector_store_ids": selected_ids}}
+			resp = self._client.responses.create(**kwargs1)
 			txt = getattr(resp, "output_text", None)
 			if txt:
 				logger.info("openai.respond_with_file_search | responses_success | chars=%s", len(txt or ""))
@@ -166,11 +165,28 @@ class OpenAIClient:
 					logger.info("openai.respond_with_file_search | responses_success_output | chars=%s", len(value or ""))
 					return value or ""
 		except Exception as e:
-			# Fallback: if SDK/API rejects file_search tool_resources on Responses
 			msg = str(e)
-			logger.warning("openai.respond_with_file_search | responses_failed | error=%s", msg)
-			if "tool_resources" not in msg and "attachments" not in msg and "Invalid value: 'file_search'" not in msg and "Unknown parameter" not in msg:
-				raise
+			logger.warning("openai.respond_with_file_search | responses_primary_failed | error=%s", msg)
+			# Second try: pass via extra_body to support older SDKs exposing raw body
+			try:
+				kwargs2 = dict(base_kwargs)
+				kwargs2["extra_body"] = {"tool_resources": {"file_search": {"vector_store_ids": selected_ids}}}
+				resp = self._client.responses.create(**kwargs2)
+				txt = getattr(resp, "output_text", None)
+				if txt:
+					logger.info("openai.respond_with_file_search | responses_success_extra | chars=%s", len(txt or ""))
+					return txt
+				outputs = getattr(resp, "output", None) or []
+				if outputs:
+					first = outputs[0]
+					content = getattr(first, "content", None) or []
+					if content and getattr(content[0], "type", "") == "output_text":
+						value = getattr(getattr(content[0], "text", None), "value", "")
+						logger.info("openai.respond_with_file_search | responses_success_output_extra | chars=%s", len(value or ""))
+						return value or ""
+			except Exception as e2:
+				logger.warning("openai.respond_with_file_search | responses_failed_both | error=%s", e2)
+				# Continue to Assistants fallback below
 			try:
 				assistants_client = getattr(self._client, "assistants", None) or getattr(self._client, "beta").assistants
 				assistant = self._with_retry(lambda: assistants_client.create(
