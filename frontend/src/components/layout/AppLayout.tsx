@@ -160,9 +160,7 @@ export const AppLayout = () => {
       const flush = () => {
         setChats(prev => prev.map(chat => {
           if (chat.id !== activeChat) return chat;
-          const msgs = chat.messages;
-          if (msgs.length === 0) return chat;
-          const updated = msgs.map((m, idx) => (idx === msgs.length - 1 && m.type === 'assistant') ? { ...m, content: acc } : m);
+          const updated = chat.messages.map(m => (m.id === assistantId ? { ...m, content: acc } : m));
           return { ...chat, messages: updated };
         }));
         scheduled = false;

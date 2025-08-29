@@ -81,6 +81,16 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	memories = []
 	if getattr(settings, "MEMORY_ENABLED", True):
 		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
+		# Strengthen inclusion of most recent follow-up memory to help short acknowledgements
+		try:
+			recent = get_relevant_memories_service(artist_id, canonical + " follow-up", top_m=1)
+			for m in recent:
+				md = m.get('metadata') or {}
+				if md.get('follow_up'):
+					memories = [m] + memories
+					break
+		except Exception:
+			pass
 	logger.info("orchestrate | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
 	# Log retrieved memory snippets to aid diagnosis (truncated)
 	try:
