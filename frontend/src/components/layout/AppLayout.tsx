@@ -147,10 +147,17 @@ export const AppLayout = () => {
     // Call backend non-streaming endpoint (primary)
     try {
       setLoading(true);
+      // Insert a placeholder assistant bubble to show the in-bubble 3-dot spinner while waiting
+      const assistantId = (Date.now() + 1).toString();
+      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, { id: assistantId, content: "", type: 'assistant', timestamp: new Date() }] } : chat));
       const resp = await api.runQuery(content, { mode: mode || 'blended', conversation_id: user ? activeChat : undefined });
       const answer = resp?.answer || "";
-      const aiMsg: Message = { id: (Date.now()+1).toString(), content: answer, type: 'assistant', timestamp: new Date() };
-      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, aiMsg] } : chat));
+      // Replace the placeholder with the final answer
+      setChats(prev => prev.map(chat => {
+        if (chat.id !== activeChat) return chat;
+        const msgs = chat.messages.map(m => m.id === assistantId ? { ...m, content: answer } : m);
+        return { ...chat, messages: msgs };
+      }));
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' }), 0);
       // After stream completes, if this chat still has no title, set a local title once based on the user's first message
       setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, title: chat.title || (content.slice(0, 30) + (content.length > 30 ? '...' : '')) } : chat));
