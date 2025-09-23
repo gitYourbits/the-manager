@@ -196,3 +196,13 @@ curl -X DELETE http://localhost:8000/api/docs/<id> \
 
 ## License
 Proprietary – internal use.
+
+
+Immediate enhancement tweaks:
+1. cache a capability flag to skip retrying when responses fail and fallback directly to assistants method - saves time until responses is enabled on the openai org account. Or make assistants as primary response method.
+2. make memory and follow up system more robustly balanced as proposed by cursor making it more reliable*
+3. query fusion*
+4. rigid dynamic customizations.
+5. reliable or dynamic follow up generation.
+6. flexibility to not referring to docs.
+7. client requirements?
