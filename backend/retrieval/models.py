@@ -17,6 +17,10 @@ class RetrievalLog(models.Model):
     agentic_pass = models.BooleanField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Optional: doc targeting diagnostics
+    target_documents = models.JSONField(default=list, blank=True)
+    chunk_budget = models.IntegerField(default=0)
+
     class Meta:
         indexes = [
             models.Index(fields=["artist", "created_at"], name="rl_artist_created_idx"),

@@ -7,6 +7,7 @@ class MemoryType(models.TextChoices):
     SHORT_TERM = "short_term", "Short Term"
     EPISODIC = "episodic", "Episodic"
     LONG_TERM = "long_term", "Long Term"
+    BLOCK = "block", "Block"
 
 
 class MemoryEntry(models.Model):
@@ -18,6 +19,9 @@ class MemoryEntry(models.Model):
     salience_score = models.FloatField(default=0.0)
     embedding_vector = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # For intra-chat blocks and episodics
+    conversation_id = models.UUIDField(null=True, blank=True)
 
     class Meta:
         indexes = [

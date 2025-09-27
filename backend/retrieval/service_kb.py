@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import logging
+
+from django.conf import settings
+
+from common.openai_utils import OpenAIClient
+from retrieval.qdrant_client import KBIndex
+from docs.models import Document, DocChunk
+
+
+logger = logging.getLogger(__name__)
+
+
+def _count_tokens(text: str, model: Optional[str] = None) -> int:
+    try:
+        import tiktoken  # type: ignore
+        enc = tiktoken.encoding_for_model(model or getattr(settings, "GEN_MODEL", "gpt-4o"))
+        return len(enc.encode(text or ""))
+    except Exception:
+        return max(1, len((text or "").split()))
+
+
+def _embed_query(text: str) -> List[float]:
+    vecs = OpenAIClient().embed(text or "")
+    return vecs[0] if vecs else []
+
+
+def target_documents(artist_id: Optional[str], mode: str, query_text: str, top_n: int = 3, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Return top document candidates via description similarity under the given scope.
+
+    mode: 'personal' | 'global' | 'blended'
+    """
+    kb = KBIndex()
+    qvec = _embed_query(query_text)
+    scopes: List[str] = []
+    if mode in ("personal", "blended") and artist_id:
+        scopes.append(Document.SCOPE_PERSONAL)
+    if mode in ("global", "blended"):
+        scopes.append(Document.SCOPE_GLOBAL)
+    results = kb.search_descriptions(owner_id=artist_id if Document.SCOPE_PERSONAL in scopes else None, scopes=scopes, vector=qvec, limit=top_n)
+    threshold = min_score
+    if threshold is None:
+        try:
+            threshold = float(getattr(settings, "RETRIEVAL_MIN_DOC_SCORE", 0.15))
+        except Exception:
+            threshold = 0.15
+    return [r for r in results if float(r.get("score", 0.0)) >= float(threshold or 0.0)]
+
+
+def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: int = 12, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Vector search over chunks within targeted documents.
+
+    Returns chunk metadata with scores and attaches local DB info for section/ordinal.
+    """
+    if not document_ids:
+        return []
+    kb = KBIndex()
+    qvec = _embed_query(query_text)
+    res = kb.search_chunks(document_ids=list(document_ids), vector=qvec, limit=top_k)
+    # enrich from DB
+    by_doc: Dict[str, Dict[int, DocChunk]] = {}
+    chunks = DocChunk.objects.filter(document_id__in=document_ids)
+    for ch in chunks:
+        by_doc.setdefault(str(ch.document_id), {})[int(ch.ordinal)] = ch
+    out: List[Dict[str, Any]] = []
+    for r in res:
+        d = str(r.get("document_id"))
+        o = int(r.get("ordinal", 0))
+        ch = by_doc.get(d, {}).get(o)
+        if not ch:
+            continue
+        out.append({
+            "document_id": d,
+            "ordinal": o,
+            "section": ch.section,
+            "score": float(r.get("score", 0.0)),
+            "chunk_text": ch.chunk_text,
+            "chunk_tokens": int(ch.chunk_tokens or 0) or _count_tokens(ch.chunk_text or ""),
+            "summary_text": ch.summary_text,
+            "summary_tokens": int(ch.summary_tokens or 0) or _count_tokens(ch.summary_text or ""),
+        })
+    # Score threshold filtering
+    threshold = min_score
+    if threshold is None:
+        try:
+            threshold = float(getattr(settings, "RETRIEVAL_MIN_CHUNK_SCORE", 0.2))
+        except Exception:
+            threshold = 0.2
+    out = [o for o in out if float(o.get("score", 0.0)) >= float(threshold or 0.0)]
+    # already sorted by score desc, keep as-is
+    return out
+
+
+def materialize_context(chunks: List[Dict[str, Any]], doc_titles: Dict[str, str], budget_tokens: int) -> Tuple[str, List[Dict[str, Any]]]:
+    """Choose between full chunks and summaries under a token budget.
+
+    Returns (context_text, used_chunks_metadata).
+    """
+    used: List[Dict[str, Any]] = []
+    remaining = max(0, int(budget_tokens))
+    lines: List[str] = []
+    for item in chunks:
+        doc_id = item["document_id"]
+        title = doc_titles.get(doc_id, "")
+        # prefer full chunk, fallback to summary when needed
+        need = item.get("chunk_tokens", 0)
+        text = item.get("chunk_text", "")
+        used_summary = False
+        if need > remaining and item.get("summary_text"):
+            need = item.get("summary_tokens", 0)
+            text = item.get("summary_text", "")
+            used_summary = True
+        if need <= 0 or need > remaining:
+            continue
+        lines.append(f"[Doc: {title}] {text}")
+        remaining -= int(need)
+        meta = dict(item)
+        meta["used_summary"] = used_summary
+        used.append(meta)
+        if remaining <= 0:
+            break
+    return ("\n\n".join(lines), used)
+
+

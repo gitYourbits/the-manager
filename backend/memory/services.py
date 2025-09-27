@@ -83,8 +83,17 @@ def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
 
 
 def _score_salience(mem: MemoryEntry) -> float:
-	now = datetime.now(timezone.utc)
-	age_days = max(0.0, (now - mem.created_at).total_seconds() / 86400.0)
+    now = datetime.now(timezone.utc)
+    # Prefer last_updated in metadata for recency, fallback to created_at
+    last_updated = None
+    try:
+        lu = (mem.metadata or {}).get("last_updated")
+        if lu:
+            last_updated = datetime.fromisoformat(lu.replace("Z", "+00:00"))
+    except Exception:
+        last_updated = None
+    base_time = last_updated or mem.created_at
+    age_days = max(0.0, (now - base_time).total_seconds() / 86400.0)
 	recency = 1.0 / (1.0 + age_days)  # 0..1
 	freq = float(mem.metadata.get("frequency", 0))
 	frequency = min(1.0, freq / 10.0)
@@ -130,19 +139,20 @@ def get_relevant(artist_id: str, query: str, top_m: int = 3) -> List[Dict[str, A
 	return result
 
 
-def persist_episodic_after_answer(artist_id: str, raw_query: str, evidence_texts: List[str], answer_text: str) -> MemoryEntry:
-	summary = summarize_session(raw_query, evidence_texts, answer_text)
-	with transaction.atomic():
-		mem = MemoryEntry.objects.create(
-			artist_id=artist_id,
-			type=MemoryType.EPISODIC,
-			content=summary,
-			metadata={"frequency": 1},
-		)
-		compute_embedding_for_memory(mem)
-		update_salience(mem)
-	logger.info("memory.persist_episodic | id=%s", mem.id)
-	return mem
+def persist_episodic_after_answer(artist_id: str, raw_query: str, evidence_texts: List[str], answer_text: str, conversation_id: str | None = None) -> MemoryEntry:
+    summary = summarize_session(raw_query, evidence_texts, answer_text)
+    with transaction.atomic():
+        mem = MemoryEntry.objects.create(
+            artist_id=artist_id,
+            type=MemoryType.EPISODIC,
+            content=summary,
+            metadata={"frequency": 1},
+            conversation_id=conversation_id,
+        )
+        compute_embedding_for_memory(mem)
+        update_salience(mem)
+    logger.info("memory.persist_episodic | id=%s", mem.id)
+    return mem
 
 
 def persist_short_term_and_rollup(artist_id: str, query: str, answer_text: str) -> None:
@@ -187,5 +197,137 @@ def persist_follow_up(artist_id: str, question_text: str) -> MemoryEntry:
 		update_salience(mem)
 	logger.info("memory.persist_follow_up | id=%s", mem.id)
 	return mem
+
+
+def persist_block(artist_id: str, content: str, conversation_id: str | None = None, importance: float = 0.5) -> MemoryEntry:
+    """Persist a significant decision/event as a BLOCK memory.
+
+    The caller should pass concise, decision-focused content.
+    """
+    with transaction.atomic():
+        mem = MemoryEntry.objects.create(
+            artist_id=artist_id,
+            type=MemoryType.BLOCK,
+            content=content,
+            metadata={"frequency": 1, "explicit_importance": float(importance)},
+            conversation_id=conversation_id,
+        )
+        compute_embedding_for_memory(mem)
+        update_salience(mem)
+    logger.info("memory.persist_block | id=%s", mem.id)
+    return mem
+
+
+def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_limit: int = 1, current_conversation_id: str | None = None) -> Dict[str, Any]:
+    """Return top BLOCK memories and episodic summaries relevant to the query.
+
+    - Select top-k BLOCK by similarity × salience
+    - Include top episodic summary overall; optionally include a cross-chat episodic
+    """
+    client = OpenAIClient()
+    qvec = client.embed(query)[0]
+    cands = MemoryEntry.objects.filter(artist_id=artist_id).only("id","type","content","embedding_vector","salience_score","metadata","conversation_id").order_by("-created_at")[:300]
+    blocks: list[tuple[float, MemoryEntry]] = []
+    episodics: list[tuple[float, MemoryEntry]] = []
+    for m in cands:
+        vec = m.embedding_vector or compute_embedding_for_memory(m)
+        sim = _cosine(qvec, vec)
+        score = 0.7 * sim + 0.3 * (m.salience_score or 0.0)
+        if m.type == MemoryType.BLOCK:
+            blocks.append((score, m))
+        elif m.type == MemoryType.EPISODIC:
+            episodics.append((score, m))
+    blocks.sort(key=lambda x: x[0], reverse=True)
+    episodics.sort(key=lambda x: x[0], reverse=True)
+    top_blocks_list = [
+        {"id": str(m.id), "text": m.content, "score": s}
+        for s, m in blocks[:top_blocks]
+    ]
+    ep_pack: list[Dict[str, Any]] = []
+    # Always try to include current conversation episodic first, if present
+    if current_conversation_id:
+        for s, m in episodics:
+            if str(m.conversation_id or "") == str(current_conversation_id):
+                ep_pack.append({"id": str(m.id), "text": m.content, "score": s, "conversation_id": str(m.conversation_id) if m.conversation_id else None})
+                break
+    # Then add the best other episodic(s) by relevance (excluding current)
+    added = 0
+    for s, m in episodics:
+        if current_conversation_id and str(m.conversation_id or "") == str(current_conversation_id):
+            continue
+        ep_pack.append({"id": str(m.id), "text": m.content, "score": s, "conversation_id": str(m.conversation_id) if m.conversation_id else None})
+        added += 1
+        if added >= max(1, int(cross_ep_limit)):
+            break
+    return {"blocks": top_blocks_list, "episodics": ep_pack}
+
+
+def update_episodic_for_conversation(artist_id: str, conversation_id: str, new_query: str, evidence_texts: list[str], answer_text: str) -> MemoryEntry:
+    """Maintain a rolling episodic summary per chat with recency emphasis.
+
+    If an episodic exists for this conversation, re-summarize combining the
+    previous summary with the new turn (favor recency). Otherwise create one.
+    """
+    prev = MemoryEntry.objects.filter(artist_id=artist_id, type=MemoryType.EPISODIC, conversation_id=conversation_id).order_by("-created_at").first()
+    if prev:
+        base = prev.content or ""
+    else:
+        base = ""
+    client = OpenAIClient()
+    joined_evidence = "\n- ".join((e or "")[:800] for e in (evidence_texts or [])[:5])
+    prompt = (
+        "You maintain a rolling episodic summary of a conversation."
+        " Produce 2-4 sentences emphasizing RECENT decisions/events while retaining essential long-term context.\n\n"
+        f"Previous summary (may be empty):\n{base}\n\n"
+        f"New turn:\nQ: {new_query}\n\nEvidence used:\n- {joined_evidence}\n\nA: {answer_text}\n\n"
+        "Return only the updated summary."
+    )
+    new_summary = client.generate(system_prompt="Concise, faithful, recency-weighted summarizer.", user_prompt=prompt).strip()
+    with transaction.atomic():
+        if prev:
+            prev.content = new_summary
+            meta = dict(prev.metadata or {})
+            meta["frequency"] = int(meta.get("frequency", 0)) + 1
+            meta["last_updated"] = datetime.now(timezone.utc).isoformat()
+            prev.metadata = meta
+            prev.save(update_fields=["content", "metadata"])
+            compute_embedding_for_memory(prev)
+            update_salience(prev)
+            mem = prev
+        else:
+            mem = MemoryEntry.objects.create(
+                artist_id=artist_id,
+                type=MemoryType.EPISODIC,
+                content=new_summary,
+                metadata={"frequency": 1, "last_updated": datetime.now(timezone.utc).isoformat()},
+                conversation_id=conversation_id,
+            )
+            compute_embedding_for_memory(mem)
+            update_salience(mem)
+    logger.info("memory.update_episodic_for_conversation | conv=%s id=%s", conversation_id, mem.id)
+    return mem
+
+
+def extract_blocks_and_persist(artist_id: str, conversation_id: str | None, answer_text: str, max_blocks: int = 3) -> list[MemoryEntry]:
+    """Extract significant decisions/actions from an answer and persist BLOCK memories.
+
+    Uses the LLM to compress into <= max_blocks bullet points, one line each.
+    """
+    if not answer_text:
+        return []
+    client = OpenAIClient()
+    prompt = (
+        "From the assistant answer, extract up to " + str(max_blocks) + " significant decisions, constraints, or next steps as one-line bullets."
+        " Be specific and actionable. If none, return an empty list."
+        "\n\nAnswer:\n" + (answer_text or "")
+    )
+    text = client.generate(system_prompt="Extract concise decision bullets only.", user_prompt=prompt)
+    bullets = [b.strip("- ") for b in (text or "").splitlines() if b.strip()]
+    out: list[MemoryEntry] = []
+    for b in bullets[:max_blocks]:
+        if not b:
+            continue
+        out.append(persist_block(artist_id, b, conversation_id=conversation_id, importance=0.7))
+    return out
 
 

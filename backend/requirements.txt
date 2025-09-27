@@ -11,7 +11,8 @@ psycopg2-binary==2.9.9
 celery==5.3.6
 redis==5.0.3
 
-# Vector store handled by OpenAI (no external client needed)
+# Vector DB
+qdrant-client==1.10.1
 
 # Config & validation
 python-dotenv==1.0.1

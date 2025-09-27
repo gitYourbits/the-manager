@@ -34,6 +34,10 @@ class Document(models.Model):
 	openai_file_id = models.CharField(max_length=128, blank=True, default="")
 	openai_vector_store_id = models.CharField(max_length=128, blank=True, default="")
 
+	# New: high-quality concise description for document targeting
+	description = models.TextField(blank=True, default="")
+	description_tokens = models.IntegerField(default=0)
+
 	status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_UPLOADED)
 	created_at = models.DateTimeField(auto_now_add=True)
 	updated_at = models.DateTimeField(auto_now=True)
@@ -65,3 +69,30 @@ class VectorStoreBinding(models.Model):
 
 	def __str__(self) -> str:
 		return f"VS({self.scope}:{self.owner_id or 'global'})"
+
+
+class DocChunk(models.Model):
+	"""Per-document chunk with precomputed summary and embeddings.
+
+	Each chunk belongs to one `Document`. We keep precise token counts for
+	budget-aware materialization and store both full and summarized text.
+	"""
+	id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+	document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="chunks")
+	ordinal = models.IntegerField(default=0)
+	section = models.CharField(max_length=255, blank=True, default="")
+	chunk_text = models.TextField()
+	chunk_tokens = models.IntegerField(default=0)
+	summary_text = models.TextField(blank=True, default="")
+	summary_tokens = models.IntegerField(default=0)
+	chunk_embedding = models.JSONField(null=True, blank=True)
+	created_at = models.DateTimeField(auto_now_add=True)
+
+	class Meta:
+		indexes = [
+			models.Index(fields=["document", "ordinal"]),
+		]
+		ordering = ["ordinal"]
+
+	def __str__(self) -> str:
+		return f"DocChunk({self.document_id}:{self.ordinal})"

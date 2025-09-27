@@ -11,12 +11,74 @@ from django.conf import settings
 from docs.models import Document, VectorStoreBinding
 from accounts.models import User
 from common.openai_utils import OpenAIClient
+from retrieval.qdrant_client import KBIndex
+from docs.models import DocChunk
 
 
 def _sha256(data: bytes) -> str:
 	sha = hashlib.sha256()
 	sha.update(data)
 	return sha.hexdigest()
+
+
+def _count_tokens(text: str) -> int:
+    try:
+        import tiktoken  # type: ignore
+        enc = tiktoken.encoding_for_model(getattr(settings, "GEN_MODEL", "gpt-4o"))
+        return len(enc.encode(text or ""))
+    except Exception:
+        return max(1, len((text or "").split()))
+
+
+def _chunk_text_tokens(text: str, target_tokens: int = 800, overlap_tokens: int = 100) -> list[str]:
+    if not text:
+        return []
+    try:
+        import tiktoken  # type: ignore
+        enc = tiktoken.encoding_for_model(getattr(settings, "GEN_MODEL", "gpt-4o"))
+        tokens = enc.encode(text)
+        chunks: list[str] = []
+        start = 0
+        step = max(1, target_tokens - overlap_tokens)
+        while start < len(tokens):
+            end = min(len(tokens), start + target_tokens)
+            piece = enc.decode(tokens[start:end])
+            chunks.append(piece)
+            if end == len(tokens):
+                break
+            start += step
+        return chunks
+    except Exception:
+        # Fallback: rough word-based splitting
+        words = text.split()
+        approx_ratio = 3  # ~3 chars/token heuristic fallback
+        approx_target_words = max(1, target_tokens * approx_ratio)
+        approx_step_words = max(1, (target_tokens - overlap_tokens) * approx_ratio)
+        chunks: list[str] = []
+        start = 0
+        while start < len(words):
+            end = min(len(words), start + approx_target_words)
+            piece = " ".join(words[start:end])
+            chunks.append(piece)
+            if end == len(words):
+                break
+            start += approx_step_words
+        return chunks
+
+
+def _summarize_chunk(client: OpenAIClient, text: str, target_tokens: int = 160) -> str:
+    if not text:
+        return ""
+    prompt = (
+        "Summarize the following content concisely with high fidelity. "
+        f"Target length ≤ {target_tokens} tokens. Avoid fluff; keep key facts, numbers, and structure.\n\n"
+        f"Content:\n{text}"
+    )
+    summary = client.generate(
+        system_prompt="You create precise, compact summaries with strict length discipline.",
+        user_prompt=prompt,
+    )
+    return summary.strip()
 
 
 def _ensure_store_ids(client: OpenAIClient, owner_id: Optional[str], scope: str) -> str:
@@ -62,7 +124,9 @@ def _ensure_store_ids(client: OpenAIClient, owner_id: Optional[str], scope: str)
 
 @shared_task
 def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, filename: Optional[str] = None, tags: Optional[List[str]] = None, document_id: Optional[str] = None) -> str:
-	client = OpenAIClient()
+    client = OpenAIClient()
+    kb = KBIndex()
+    kb.ensure_collections()
 	with transaction.atomic():
 		if document_id:
 			doc = Document.objects.select_for_update().get(id=document_id)
@@ -79,23 +143,57 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
 				metadata=metadata or {},
 				status=Document.STATUS_UPLOADED,
 			)
-		store_id = _ensure_store_ids(client, None, Document.SCOPE_GLOBAL)
-		if file_bytes:
-			file_id = client.upload_file(filename or f"doc_{doc.id}.bin", file_bytes)
-			client.attach_files_to_store(store_id, [file_id])
-			doc.openai_file_id = file_id
-		elif doc.openai_file_id:
-			# Reindex path: ensure the stored file is attached to the current store
-			client.attach_files_to_store(store_id, [doc.openai_file_id])
-		doc.openai_vector_store_id = store_id
-		doc.status = Document.STATUS_INDEXED
-		doc.save(update_fields=["openai_file_id", "openai_vector_store_id", "status", "updated_at"])
+        # Build doc description and chunks
+        text_bytes = file_bytes
+        if text_bytes:
+            text = text_bytes.decode("utf-8", errors="ignore")
+        else:
+            # Accept optional text in metadata for non-file uploads
+            text = (metadata or {}).get("text", "")
+
+        # Doc description from first slice of text (or filename fallback)
+        text_for_desc = text[:1200] or (metadata or {}).get("text_preview") or (filename or "document")
+        desc = f"{doc.title} — {text_for_desc}"
+        doc.description = desc
+        try:
+            vec = client.embed(desc)[0]
+        except Exception:
+            vec = []
+        kb.upsert_description(document_id=str(doc.id), owner_id=None, scope=doc.scope, title=doc.title, vector=vec)
+        # Chunking (800 target, 100 overlap) + per-chunk 160-token summaries
+        chunks: List[str] = _chunk_text_tokens(text, target_tokens=800, overlap_tokens=100) if text else []
+        for idx, ch in enumerate(chunks):
+            summary = _summarize_chunk(client, ch, target_tokens=160)
+            vec_c = client.embed(ch[:4000])[0] if ch else []
+            DocChunk.objects.create(
+                document=doc,
+                ordinal=idx,
+                section="",
+                chunk_text=ch,
+                chunk_tokens=_count_tokens(ch),
+                summary_text=summary,
+                summary_tokens=_count_tokens(summary),
+                chunk_embedding=vec_c,
+            )
+            kb.upsert_chunk(
+                point_id=f"{doc.id}_{idx}",
+                document_id=str(doc.id),
+                owner_id=None,
+                scope=doc.scope,
+                ordinal=idx,
+                section="",
+                vector=vec_c,
+            )
+        doc.status = Document.STATUS_INDEXED
+        doc.save(update_fields=["description", "status", "updated_at"])
 	return str(doc.id)
 
 
 @shared_task
 def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = None, content_type: Optional[str] = None, filename: Optional[str] = None, tags: Optional[List[str]] = None, document_id: Optional[str] = None) -> str:
-	client = OpenAIClient()
+    client = OpenAIClient()
+    kb = KBIndex()
+    kb.ensure_collections()
 	with transaction.atomic():
 		if document_id:
 			doc = Document.objects.select_for_update().get(id=document_id)
@@ -112,36 +210,55 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
 				metadata=metadata or {},
 				status=Document.STATUS_UPLOADED,
 			)
-		store_id = _ensure_store_ids(client, artist_id, Document.SCOPE_PERSONAL)
-		if file_bytes:
-			file_id = client.upload_file(filename or f"doc_{doc.id}.bin", file_bytes)
-			client.attach_files_to_store(store_id, [file_id])
-			doc.openai_file_id = file_id
-		elif doc.openai_file_id:
-			# Reindex path: ensure the stored file is attached to the current personal store
-			client.attach_files_to_store(store_id, [doc.openai_file_id])
-		doc.openai_vector_store_id = store_id
-		doc.status = Document.STATUS_INDEXED
-		doc.save(update_fields=["openai_file_id", "openai_vector_store_id", "status", "updated_at"])
+        # Build doc description and chunks
+        text_bytes = file_bytes
+        if text_bytes:
+            text = text_bytes.decode("utf-8", errors="ignore")
+        else:
+            text = (metadata or {}).get("text", "")
+        text_for_desc = text[:1200] or (metadata or {}).get("text_preview") or (filename or "document")
+        desc = f"{doc.title} — {text_for_desc}"
+        doc.description = desc
+        try:
+            vec = client.embed(desc)[0]
+        except Exception:
+            vec = []
+        kb.upsert_description(document_id=str(doc.id), owner_id=str(artist_id), scope=doc.scope, title=doc.title, vector=vec)
+        chunks: List[str] = _chunk_text_tokens(text, target_tokens=800, overlap_tokens=100) if text else []
+        for idx, ch in enumerate(chunks):
+            summary = _summarize_chunk(client, ch, target_tokens=160)
+            vec_c = client.embed(ch[:4000])[0] if ch else []
+            DocChunk.objects.create(
+                document=doc,
+                ordinal=idx,
+                section="",
+                chunk_text=ch,
+                chunk_tokens=_count_tokens(ch),
+                summary_text=summary,
+                summary_tokens=_count_tokens(summary),
+                chunk_embedding=vec_c,
+            )
+            kb.upsert_chunk(
+                point_id=f"{doc.id}_{idx}",
+                document_id=str(doc.id),
+                owner_id=str(artist_id),
+                scope=doc.scope,
+                ordinal=idx,
+                section="",
+                vector=vec_c,
+            )
+        doc.status = Document.STATUS_INDEXED
+        doc.save(update_fields=["description", "status", "updated_at"])
 	return str(doc.id)
 
 
 @shared_task
 def delete_document_remote(document_id: str, openai_vector_store_id: Optional[str] = None, openai_file_id: Optional[str] = None) -> None:
-	client = OpenAIClient()
-	store_id = openai_vector_store_id
-	file_id = openai_file_id
-	# Fallback to DB lookup if IDs not provided
-	if not store_id or not file_id:
-		try:
-			doc = Document.objects.get(id=document_id)
-			store_id = store_id or getattr(doc, "openai_vector_store_id", "")
-			file_id = file_id or getattr(doc, "openai_file_id", "")
-		except Document.DoesNotExist:
-			# Nothing else we can do without IDs
-			return
-	if store_id and file_id:
-		client.detach_file_from_store(store_id, file_id)
-		client.delete_file(file_id)
+    # With Qdrant as the only vector DB, remote delete is a no-op for OpenAI
+    try:
+        doc = Document.objects.get(id=document_id)
+        doc.delete()
+    except Document.DoesNotExist:
+        return
 
 

@@ -12,9 +12,12 @@ from orchestrator.intent import classify_intent
 from orchestrator.rewrite import rewrite_query
 from orchestrator.persona import build_system_prompt
 from common.openai_utils import OpenAIClient
+from retrieval.service_kb import target_documents, select_chunks_for_docs, materialize_context
+from orchestrator.budget import allocate
 from retrieval.models import RetrievalLog
 from memory.models import MemoryEntry
 from memory.services import get_relevant as get_relevant_memories_service
+from memory.services import get_memory_pack
 from docs.models import Document
 from accounts.models import User
 from orchestrator.agentic import self_grade, heal_answer
@@ -26,6 +29,18 @@ logger = logging.getLogger(__name__)
 def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Dict[str, Any]]:
 	qs = MemoryEntry.objects.filter(artist_id=artist_id).order_by("-salience_score", "-created_at")[:limit]
 	return [{"id": str(m.id), "text": m.content, "salience": m.salience_score} for m in qs]
+
+
+def _should_clarify(query: str, intent: str, context_text: str, memories: List[Dict[str, Any]]) -> bool:
+    q = (query or "").strip().lower()
+    if len(q) < 40 and not context_text and not (memories or []):
+        return True
+    pronouns = {"that", "it", "those", "these", "above", "the one", "as before"}
+    if any(p in q for p in pronouns) and not context_text:
+        return True
+    if intent in {"unknown"} and not context_text:
+        return True
+    return False
 
 
 def _ensure_personal_store_id(artist_id: str) -> str:
@@ -52,32 +67,18 @@ def _ensure_personal_store_id(artist_id: str) -> str:
 
 
 def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
-	ids: List[str] = []
-	if mode in ("global", "blended"):
-		# prefer DB binding for global, then settings fallback
-		try:
-			from docs.models import VectorStoreBinding
-			binding = VectorStoreBinding.objects.filter(scope="global", owner=None).first()
-			if binding:
-				ids.append(binding.vector_store_id)
-			elif settings.OPENAI_VECTORSTORE_GLOBAL_ID:
-				ids.append(settings.OPENAI_VECTORSTORE_GLOBAL_ID)
-		except Exception:
-			if settings.OPENAI_VECTORSTORE_GLOBAL_ID:
-				ids.append(settings.OPENAI_VECTORSTORE_GLOBAL_ID)
-	if artist_id and mode in ("personal", "blended"):
-		ids.append(_ensure_personal_store_id(artist_id))
-	return ids
+    # Deprecated with Qdrant; retained to avoid wide changes in return payloads
+    return []
 
 
-def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended", agentic: bool = False) -> Dict[str, Any]:
+def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended", agentic: bool = False, conversation_id: str | None = None) -> Dict[str, Any]:
 	t0 = time.time()
 	intent = classify_intent(raw_query)
 	canonical = rewrite_query(raw_query)
 	logger.info("orchestrate | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
 
-	client = OpenAIClient()
-	store_ids = _vector_store_ids_for_mode(artist_id, mode)
+    client = OpenAIClient()
+    store_ids = []
 	memories = []
 	if getattr(settings, "MEMORY_ENABLED", True):
 		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
@@ -135,54 +136,72 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	except Exception:
 		pass
 
-	# True blended: run personal first, then global, merge results (due to single-store constraints per request)
-	final_answer = ""
-	used_store_ids: List[str] = []
-	if mode == "blended":
-		# Determine single ids
-		personal_ids = _vector_store_ids_for_mode(artist_id, "personal")
-		global_ids = _vector_store_ids_for_mode(artist_id, "global")
-		personal_id = personal_ids[-1] if personal_ids else None
-		global_id = global_ids[-1] if global_ids else None
-		logger.info("orchestrate | blended | personal_id=%s global_id=%s", personal_id, global_id)
-		personal_text = ""
-		global_text = ""
-		if personal_id:
-			logger.info("orchestrate | blended | querying personal_id=%s", personal_id)
-			personal_text = client.respond_with_file_search(system_prompt, user_prompt, [personal_id])
-			used_store_ids.append(personal_id)
-		if global_id:
-			logger.info("orchestrate | blended | querying global_id=%s", global_id)
-			global_text = client.respond_with_file_search(system_prompt, user_prompt, [global_id])
-			used_store_ids.append(global_id)
-		if personal_text and global_text:
-			final_answer = (
-				personal_text.strip() + "\n\n" +
-				global_text.strip()
-			)
-		elif personal_text:
-			final_answer = personal_text
-		elif global_text:
-			final_answer = global_text
-		else:
-			# Graceful fallback: respond as a knowledgeable manager if no evidence
-			final_answer = client.generate(
-				system_prompt,
-				f"No personal evidence retrieved. Still answer helpfully from general music-industry knowledge. Query: {canonical}"
-			)
-		logger.info("orchestrate | blended | personal_chars=%s global_chars=%s final_label=%s", len(personal_text or ""), len(global_text or ""), "insufficient" if final_answer == "insufficient evidence" else "ok")
-	else:
-		# Non-blended: single pass using computed store_ids
-		logger.info("orchestrate | single | querying stores=%s", store_ids)
-		answer_single = client.respond_with_file_search(system_prompt, user_prompt, store_ids)
-		if not (answer_single and answer_single.strip()):
-			final_answer = client.generate(
-				system_prompt,
-				f"No personal evidence retrieved. Still answer helpfully from general music-industry knowledge. Query: {canonical}"
-			)
-		else:
-			final_answer = answer_single
-		used_store_ids = store_ids[:]
+    # Qdrant-based targeting and chunk selection
+    docs = target_documents(artist_id or None, mode, canonical, top_n=3)
+    doc_ids = [d.get("document_id") for d in docs]
+    # For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
+    if intent == "rewrite_transform_document":
+        # Fetch all chunks for doc_ids in ordinal order from DB
+        from docs.models import DocChunk
+        all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
+        all_chunks = [
+            {
+                "document_id": str(ch.document_id),
+                "ordinal": int(ch.ordinal),
+                "section": ch.section,
+                "score": 1.0,
+                "chunk_text": ch.chunk_text,
+                "chunk_tokens": int(ch.chunk_tokens or 0),
+                "summary_text": ch.summary_text,
+                "summary_tokens": int(ch.summary_tokens or 0),
+            }
+            for ch in all_chunks_qs
+        ]
+        chunks = all_chunks
+    else:
+        chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
+    # Budget management
+    budgets = allocate()
+    total_budget = budgets["total"]
+    evidence_budget = budgets["evidence"]
+    titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)}
+    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
+
+    mem_text = ""
+    if memories:
+        # Fit memories under their sub-budget
+        mem_budget = budgets["memories"]
+        used_mem_tokens = 0
+        mem_lines = []
+        for m in memories:
+            t = (m.get("text") or "").strip()
+            if not t:
+                continue
+            from orchestrator.budget import count_tokens as _ct
+            need = _ct(t)
+            if used_mem_tokens + need > mem_budget:
+                break
+            mem_lines.append(f"- {t}")
+            used_mem_tokens += need
+        if mem_lines:
+            mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
+
+    user_prompt = (
+        f"Query: {canonical}\n\n"
+        f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
+        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
+    )
+
+    # Clarifier path for vague/under-specified queries when evidence is empty
+    if _should_clarify(canonical, intent, context_text, memories):
+        clarifier = client.generate(
+            system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
+            user_prompt=f"User query: {raw_query}\nReturn only the question.",
+        ).strip()
+        final_answer = clarifier or "Could you clarify what you want me to do exactly?"
+    else:
+        final_answer = client.generate(system_prompt, user_prompt)
+    used_store_ids = []
 
 	# Agentic validation (opt-in)
 	agentic_score = None
@@ -214,134 +233,141 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	except Exception:
 		pass
 
-	with transaction.atomic():
-		RetrievalLog.objects.create(
-			artist_id=artist_id,
-			query=raw_query,
-			intent=intent,
-			used_chunks={"vector_store_ids": used_store_ids or store_ids},
-			used_memories={"items": memories},
-			response_summary=final_answer,
-			token_usage={},
-			latency_ms=latency_ms,
-			agentic_score=agentic_score,
-			agentic_pass=agentic_pass,
-		)
-	logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
-
-	# Persist memories after answer
-	try:
-		from memory.services import persist_episodic_after_answer, persist_short_term_and_rollup
-		persist_episodic_after_answer(artist_id, raw_query, [], final_answer)
-		persist_short_term_and_rollup(artist_id, raw_query, final_answer)
-	except Exception:
-		pass
+    with transaction.atomic():
+        RetrievalLog.objects.create(
+            artist_id=artist_id,
+            query=raw_query,
+            intent=intent,
+            used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
+            used_memories={"items": memories},
+            response_summary=final_answer,
+            token_usage={},
+            latency_ms=latency_ms,
+            agentic_score=agentic_score,
+            agentic_pass=agentic_pass,
+        )
+    # Update episodic + blocks and short-term
+    try:
+        from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
+        update_episodic_for_conversation(artist_id, conversation_id, raw_query, [c.get("chunk_text", "") for c in used_chunks][:5], final_answer)
+        persist_short_term_and_rollup(artist_id, raw_query, final_answer)
+        extract_blocks_and_persist(artist_id, conversation_id, final_answer)
+    except Exception:
+        pass
+    logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
 
 	return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 
-def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended"):
-	"""Yield answer chunks while mirroring orchestrate_answer logic, then persist logs/memories.
+def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended", conversation_id: str | None = None):
+    """Yield a final answer in small chunks after Qdrant-based retrieval.
 
-	Yields plain text chunks intended to be wrapped by an SSE response.
-	"""
-	start_time = time.time()
-	intent = classify_intent(raw_query)
-	canonical = rewrite_query(raw_query)
-	logger.info("orchestrate_stream | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
+    This preserves the streaming endpoint while avoiding OpenAI file_search.
+    """
+    start_time = time.time()
+    intent = classify_intent(raw_query)
+    canonical = rewrite_query(raw_query)
+    logger.info("orchestrate_stream | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
 
-	client = OpenAIClient()
-	store_ids = _vector_store_ids_for_mode(artist_id, mode)
-	memories = []
-	if getattr(settings, "MEMORY_ENABLED", True):
-		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
-	logger.info("orchestrate_stream | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
+    memories = []
+    if getattr(settings, "MEMORY_ENABLED", True):
+        pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1, current_conversation_id=conversation_id)
+        memories = (pack.get("blocks") or []) + (pack.get("episodics") or [])
+    if getattr(settings, "MEMORY_ENABLED", True):
+        pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1)
+        memories = (pack.get("blocks") or []) + (pack.get("episodics") or [])
 
-	system_prompt = build_system_prompt(artist_name, persona)
+    system_prompt = build_system_prompt(artist_name, persona)
 
-	def _slice_memory_text(text: str, budget: int) -> str:
-		if not text:
-			return ""
-		if budget <= 0 or len(text) <= budget:
-			return text
-		third = max(1, budget // 3)
-		start = text[:third]
-		mid_start = max(0, (len(text) // 2) - (third // 2))
-		middle = text[mid_start:mid_start + third]
-		end = text[-third:]
-		return f"{start} … {middle} … {end}"
+    # Retrieve evidence via Qdrant
+    docs = target_documents(artist_id or None, mode, canonical, top_n=3)
+    doc_ids = [d.get("document_id") for d in docs]
+    if intent == "rewrite_transform_document":
+        from docs.models import DocChunk
+        all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
+        chunks = [
+            {
+                "document_id": str(ch.document_id),
+                "ordinal": int(ch.ordinal),
+                "section": ch.section,
+                "score": 1.0,
+                "chunk_text": ch.chunk_text,
+                "chunk_tokens": int(ch.chunk_tokens or 0),
+                "summary_text": ch.summary_text,
+                "summary_tokens": int(ch.summary_tokens or 0),
+            }
+            for ch in all_chunks_qs
+        ]
+    else:
+        chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
+    budgets = allocate()
+    total_budget = budgets["total"]
+    evidence_budget = budgets["evidence"]
+    titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)}
+    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
 
-	PROMPT_MEM_BUDGET = int(getattr(settings, "MEMORY_PROMPT_CHAR_BUDGET", 1500))
-	mem_block = ""
-	if memories:
-		mem_lines = [f"- {_slice_memory_text(m.get('text',''), PROMPT_MEM_BUDGET)}" for m in memories]
-		mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
-	user_prompt = (
-		f"Query: {canonical}\n\nUse the attached vector stores to find evidence. Cite sources at the end." + mem_block
-	)
+    mem_text = ""
+    if memories:
+        mem_budget = budgets["memories"]
+        used_mem_tokens = 0
+        mem_lines = []
+        from orchestrator.budget import count_tokens as _ct
+        for m in memories:
+            t = (m.get("text") or "").strip()
+            if not t:
+                continue
+            need = _ct(t)
+            if used_mem_tokens + need > mem_budget:
+                break
+            mem_lines.append(f"- {t}")
+            used_mem_tokens += need
+        if mem_lines:
+            mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 
-	final_answer_parts: List[str] = []
-	used_store_ids: List[str] = []
+    user_prompt = (
+        f"Query: {canonical}\n\n"
+        f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
+        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
+    )
 
-	def _stream_from_store(vsid: str):
-		for delta in client.iter_file_search(system_prompt, user_prompt, [vsid]):
-			final_answer_parts.append(str(delta))
-			yield str(delta)
+    # Clarifier for streaming as well
+    if _should_clarify(canonical, intent, context_text, memories):
+        text = OpenAIClient().generate(
+            system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
+            user_prompt=f"User query: {raw_query}\nReturn only the question.",
+        ).strip()
+        text = text or "Could you clarify what you want me to do exactly?"
+        # Stream just the clarifier question
+        chunk_size = 500
+        for i in range(0, len(text), chunk_size):
+            yield text[i:i+chunk_size]
+        # Log and persist as usual below
+    else:
+        text = OpenAIClient().generate(system_prompt, user_prompt)
+    # Stream as small chunks
+    chunk_size = 500
+    for i in range(0, len(text), chunk_size):
+        yield text[i:i+chunk_size]
 
-	if mode == "blended":
-		personal_ids = _vector_store_ids_for_mode(artist_id, "personal")
-		global_ids = _vector_store_ids_for_mode(artist_id, "global")
-		personal_id = personal_ids[-1] if personal_ids else None
-		global_id = global_ids[-1] if global_ids else None
-		logger.info("orchestrate_stream | blended | personal_id=%s global_id=%s", personal_id, global_id)
-		if personal_id:
-			used_store_ids.append(personal_id)
-			yield "Personal evidence:\n"
-			yield from _stream_from_store(personal_id)
-		if global_id:
-			used_store_ids.append(global_id)
-			yield "\n\nGlobal evidence:\n"
-			yield from _stream_from_store(global_id)
-	else:
-		# Single pass
-		logger.info("orchestrate_stream | single | stores=%s", store_ids)
-		for sid in store_ids[-1:]:
-			used_store_ids.append(sid)
-			yield from _stream_from_store(sid)
-
-	# Follow-up at the end (not streamed from model while composing main answer)
-	try:
-		follow_up = OpenAIClient().generate(
-			system_prompt,
-			"Generate ONE short, specific follow-up question that meaningfully advances the user's goal based on the above answer."
-		).strip()
-		if follow_up:
-			msg = "\n\nIf you welcome suggestions:\n" + follow_up
-			final_answer_parts.append(msg)
-			yield msg
-	except Exception:
-		pass
-
-	latency_ms = int((time.time() - start_time) * 1000)
-	final_answer = "".join(final_answer_parts).strip()
-	# Persist logs and memories
-	try:
-		with transaction.atomic():
-			RetrievalLog.objects.create(
-				artist_id=artist_id,
-				query=raw_query,
-				intent=intent,
-				used_chunks={"vector_store_ids": used_store_ids or store_ids},
-				used_memories={"items": memories},
-				response_summary=final_answer,
-				token_usage={},
-				latency_ms=latency_ms,
-			)
-		from memory.services import persist_episodic_after_answer, persist_short_term_and_rollup
-		persist_episodic_after_answer(artist_id, raw_query, [], final_answer)
-		persist_short_term_and_rollup(artist_id, raw_query, final_answer)
-	except Exception:
-		pass
-	logger.info("orchestrate_stream | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
+    latency_ms = int((time.time() - start_time) * 1000)
+    try:
+        with transaction.atomic():
+            RetrievalLog.objects.create(
+                artist_id=artist_id,
+                query=raw_query,
+                intent=intent,
+                used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
+                used_memories={"items": memories},
+                response_summary=text,
+                token_usage={},
+                latency_ms=latency_ms,
+            )
+        from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
+        update_episodic_for_conversation(artist_id, conversation_id, raw_query, [c.get("chunk_text", "") for c in used_chunks][:5], text)
+        persist_short_term_and_rollup(artist_id, raw_query, text)
+        extract_blocks_and_persist(artist_id, conversation_id, text)
+    except Exception:
+        pass
+    logger.info("orchestrate_stream | done | latency_ms=%s answer_chars=%s", latency_ms, len(text or ""))
 
 
