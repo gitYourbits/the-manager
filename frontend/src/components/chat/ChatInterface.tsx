@@ -5,14 +5,15 @@ import { ChatInput } from "./ChatInput";
 import { Chat } from "../layout/AppLayout";
 import { cn } from "@/lib/utils";
 
-interface ChatInterfaceProps {
+export interface ChatInterfaceProps {
   chat?: Chat;
   onSendMessage: (content: string, files?: File[]) => void;
   onNewChat: () => void;
   loading?: boolean;
+  statusText?: string;
 }
 
-export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatInterfaceProps) => {
+export const ChatInterface: React.FC<ChatInterfaceProps> = ({ chat, onSendMessage, onNewChat, loading, statusText }: ChatInterfaceProps) => {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const scrollToBottom = () => {
     const viewport = wrapperRef.current?.querySelector('[data-radix-scroll-area-viewport]') as HTMLElement | null;
@@ -84,14 +85,7 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
                 )}
               >
                 {message.type === 'assistant' && !message.content ? (
-                  <div className="flex items-center gap-1 text-sm">
-                    <span className="sr-only">Generating</span>
-                    <div className="flex items-center gap-1 text-foreground/80">
-                      <span className="w-2 h-2 rounded-full bg-current animate-bounce" style={{ animationDelay: '0ms' }} />
-                      <span className="w-2 h-2 rounded-full bg-current animate-bounce" style={{ animationDelay: '150ms' }} />
-                      <span className="w-2 h-2 rounded-full bg-current animate-bounce" style={{ animationDelay: '300ms' }} />
-                    </div>
-                  </div>
+                  <p className="text-sm leading-relaxed whitespace-pre-wrap animate-pulse">{statusText || 'Working…'}</p>
                 ) : (
                   <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
                 )}
@@ -119,6 +113,11 @@ export const ChatInterface = ({ chat, onSendMessage, onNewChat, loading }: ChatI
               )}
             </div>
           ))}
+          {loading && (statusText || "").trim().length > 0 && (
+            <div className="px-2">
+              <p className="text-sm text-foreground/80 animate-pulse">{statusText}</p>
+            </div>
+          )}
           <div />
         </div>
       </ScrollArea>

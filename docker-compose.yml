@@ -10,12 +10,22 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aimanager}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
   redis:
     image: redis:7
     restart: always
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   qdrant:
     image: qdrant/qdrant:latest
@@ -46,15 +56,17 @@ services:
       POSTGRES_PORT: 5432
       REDIS_URL: redis://redis:6379/0
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   worker:
     build:
       context: ./backend
       dockerfile: Dockerfile
     restart: always
-    command: celery -A manager_backend.celery_app worker -l info
+    command: sh -c "python manage.py migrate --noinput && celery -A manager_backend.celery_app worker -l info"
     volumes:
       - ./backend:/app
     env_file:
@@ -64,14 +76,18 @@ services:
       POSTGRES_PORT: 5432
       REDIS_URL: redis://redis:6379/0
     depends_on:
-      - redis
-      - backend
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
 
   beat:
     build:
       context: ./backend
     restart: always
-    command: celery -A manager_backend.celery_app beat -l info
+    command: sh -c "python manage.py migrate --noinput && celery -A manager_backend.celery_app beat -l info"
     volumes:
       - ./backend:/app
     env_file:
@@ -79,8 +95,12 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
     depends_on:
-      - redis
-      - backend
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
 
   frontend:
     build:

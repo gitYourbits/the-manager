@@ -181,15 +181,24 @@ def run_query_stream(request):
 
 	try:
         from orchestrator.engine import orchestrate_answer_stream
-		def event_stream():
+    	def event_stream():
 			buffer = []
 			try:
-                for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode, conversation_id=conv_id_param):
-					text = str(chunk)
-					buffer.append(text)
-					# emit both data and a keep-alive comment to encourage flush across proxies
-					yield f": keep-alive\n\n"
-					yield f"data: {text}\n\n"
+	    			# Initial status hint
+	    			yield "event: status\n"
+	    			yield "data: Understanding your request…\n\n"
+	    			for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode, conversation_id=conv_id_param):
+	    				text = str(chunk)
+	    				# Interpret status sentinels
+	    				if text.startswith("__STATUS__:"):
+	    					status_msg = text.split(":", 1)[1]
+	    					yield "event: status\n"
+	    					yield f"data: {status_msg}\n\n"
+	    					continue
+	    				buffer.append(text)
+	    				# emit both data and a keep-alive comment to encourage flush across proxies
+	    				yield f": keep-alive\n\n"
+	    				yield f"data: {text}\n\n"
 				# Persist conversation messages at the end if conversation_id provided
 				conv_id_local = conv_id_param
 				if is_auth and conv_id_local:

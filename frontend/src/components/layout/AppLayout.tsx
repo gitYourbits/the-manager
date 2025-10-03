@@ -27,6 +27,7 @@ export const AppLayout = () => {
   const [activeChat, setActiveChat] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [statusText, setStatusText] = useState<string>("");
 
   // Load conversations for authenticated users
   useEffect(() => {
@@ -147,17 +148,13 @@ export const AppLayout = () => {
     // Call backend non-streaming endpoint (primary)
     try {
       setLoading(true);
-      // Insert a placeholder assistant bubble to show the in-bubble 3-dot spinner while waiting
-      const assistantId = (Date.now() + 1).toString();
-      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, { id: assistantId, content: "", type: 'assistant', timestamp: new Date() }] } : chat));
+      // Show status text instead of an assistant placeholder bubble
+      setStatusText('Understanding and retrieving context…');
       const resp = await api.runQuery(content, { mode: mode || 'blended', conversation_id: user ? activeChat : undefined });
       const answer = resp?.answer || "";
-      // Replace the placeholder with the final answer
-      setChats(prev => prev.map(chat => {
-        if (chat.id !== activeChat) return chat;
-        const msgs = chat.messages.map(m => m.id === assistantId ? { ...m, content: answer } : m);
-        return { ...chat, messages: msgs };
-      }));
+      // Append the assistant answer as a new message
+      const assistantMsg: Message = { id: (Date.now() + 2).toString(), content: answer, type: 'assistant', timestamp: new Date() };
+      setChats(prev => prev.map(chat => chat.id === activeChat ? { ...chat, messages: [...chat.messages, assistantMsg] } : chat));
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' }), 0);
       // Ensure local title reflects server logic if it was default-ish
       setChats(prev => prev.map(chat => {
@@ -169,6 +166,7 @@ export const AppLayout = () => {
       toast({ title: 'Query failed', description: e?.message || 'Unknown error', variant: 'destructive' });
     } finally {
       setLoading(false);
+      setStatusText("");
     }
   };
 

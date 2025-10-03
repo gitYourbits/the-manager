@@ -265,12 +265,16 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     This preserves the streaming endpoint while avoiding OpenAI file_search.
     """
     start_time = time.time()
+    # Status: understanding
+    yield "__STATUS__:Understanding your request…"
     intent = classify_intent(raw_query)
     canonical = rewrite_query(raw_query)
     logger.info("orchestrate_stream | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
 
     memories = []
     if getattr(settings, "MEMORY_ENABLED", True):
+        # Status: fetching memories
+        yield "__STATUS__:Retrieving relevant memories…"
         pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1, current_conversation_id=conversation_id)
         memories = (pack.get("blocks") or []) + (pack.get("episodics") or [])
     if getattr(settings, "MEMORY_ENABLED", True):
@@ -280,6 +284,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     system_prompt = build_system_prompt(artist_name, persona)
 
     # Retrieve evidence via Qdrant
+    yield "__STATUS__:Retrieving documents…"
     docs = target_documents(artist_id or None, mode, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
     if intent == "rewrite_transform_document":
@@ -299,6 +304,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
             for ch in all_chunks_qs
         ]
     else:
+        yield "__STATUS__:Selecting relevant context…"
         chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
     budgets = allocate()
     total_budget = budgets["total"]
@@ -331,6 +337,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     )
 
     # Clarifier for streaming as well
+    yield "__STATUS__:Generating answer…"
     if _should_clarify(canonical, intent, context_text, memories):
         text = OpenAIClient().generate(
             system_prompt="Ask ONE short clarifying question that would let you answer precisely.",

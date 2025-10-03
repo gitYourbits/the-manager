@@ -93,7 +93,7 @@ export class ApiClient {
     return this.handle<{ answer: string; sources?: any[]; intent?: string; used_memories?: any[]; token_usage?: any; latency_ms?: number }>(resp);
   }
 
-  async streamQuery(query: string, opts?: { mode?: string; agentic?: boolean; conversation_id?: string; onChunk?: (t: string) => void; signal?: AbortSignal }) {
+  async streamQuery(query: string, opts?: { mode?: string; agentic?: boolean; conversation_id?: string; onChunk?: (t: string) => void; onStatus?: (s: string) => void; signal?: AbortSignal }) {
     const body: any = { query };
     if (opts?.mode) body.mode = opts.mode;
     if (typeof opts?.agentic === "boolean") body.agentic = opts.agentic;
@@ -143,7 +143,8 @@ export class ApiClient {
           else if (line.startsWith("data: ")) {
             const chunk = line.slice(6);
             if (eventType === "done") { doneEvent = true; break; }
-            if (opts?.onChunk) opts.onChunk(chunk);
+            if (eventType === "status") { if (opts?.onStatus) opts.onStatus(chunk); }
+            else { if (opts?.onChunk) opts.onChunk(chunk); }
           }
         }
         if (doneEvent) break;
