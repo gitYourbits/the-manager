@@ -20,6 +20,7 @@ services:
   qdrant:
     image: qdrant/qdrant:latest
     restart: always
+    profiles: ["qdrant-local"]
     ports:
       - "6333:6333"
       - "6334:6334"
@@ -43,12 +44,10 @@ services:
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://redis:6379/0
     depends_on:
       - postgres
       - redis
-      - qdrant
 
   worker:
     build:
@@ -63,12 +62,10 @@ services:
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://redis:6379/0
     depends_on:
-      - backend
       - redis
-      - qdrant
+      - backend
 
   beat:
     build:
@@ -82,9 +79,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
     depends_on:
-      - backend
       - redis
-      - qdrant
+      - backend
 
   frontend:
     build:

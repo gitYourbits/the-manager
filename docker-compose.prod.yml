@@ -70,6 +70,10 @@ services:
       - postgres_data:/var/lib/postgresql/data
     ports: []                     # not exposed publicly
 
+  # Qdrant is external in production (Cloud). If you need local Qdrant in prod,
+  # add a service here and set QDRANT_URL to that service. Otherwise, set
+  # QDRANT_URL to your Cloud endpoint via env file.
+
 volumes:
   backend_media:
   backend_logs:
