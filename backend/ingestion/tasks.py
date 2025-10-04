@@ -127,22 +127,22 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
     client = OpenAIClient()
     kb = KBIndex()
     kb.ensure_collections()
-	with transaction.atomic():
-		if document_id:
-			doc = Document.objects.select_for_update().get(id=document_id)
-		else:
-			sha = _sha256(file_bytes)
-			doc = Document.objects.create(
-				title=filename or "document",
-				owner=None,
-				scope=Document.SCOPE_GLOBAL,
-				mime_type=content_type or "application/octet-stream",
-				size_bytes=len(file_bytes),
-				sha256=sha,
-				tags=tags or [],
-				metadata=metadata or {},
-				status=Document.STATUS_UPLOADED,
-			)
+    with transaction.atomic():
+        if document_id:
+            doc = Document.objects.select_for_update().get(id=document_id)
+        else:
+            sha = _sha256(file_bytes)
+            doc = Document.objects.create(
+                title=filename or "document",
+                owner=None,
+                scope=Document.SCOPE_GLOBAL,
+                mime_type=content_type or "application/octet-stream",
+                size_bytes=len(file_bytes),
+                sha256=sha,
+                tags=tags or [],
+                metadata=metadata or {},
+                status=Document.STATUS_UPLOADED,
+            )
         # Build doc description and chunks
         text_bytes = file_bytes
         if text_bytes:
@@ -186,7 +186,7 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
             )
         doc.status = Document.STATUS_INDEXED
         doc.save(update_fields=["description", "status", "updated_at"])
-	return str(doc.id)
+    return str(doc.id)
 
 
 @shared_task
@@ -194,22 +194,22 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
     client = OpenAIClient()
     kb = KBIndex()
     kb.ensure_collections()
-	with transaction.atomic():
-		if document_id:
-			doc = Document.objects.select_for_update().get(id=document_id)
-		else:
-			sha = _sha256(file_bytes)
-			doc = Document.objects.create(
-				title=filename or "document",
-				owner_id=artist_id,
-				scope=Document.SCOPE_PERSONAL,
-				mime_type=content_type or "application/octet-stream",
-				size_bytes=len(file_bytes),
-				sha256=sha,
-				tags=tags or [],
-				metadata=metadata or {},
-				status=Document.STATUS_UPLOADED,
-			)
+    with transaction.atomic():
+        if document_id:
+            doc = Document.objects.select_for_update().get(id=document_id)
+        else:
+            sha = _sha256(file_bytes)
+            doc = Document.objects.create(
+                title=filename or "document",
+                owner_id=artist_id,
+                scope=Document.SCOPE_PERSONAL,
+                mime_type=content_type or "application/octet-stream",
+                size_bytes=len(file_bytes),
+                sha256=sha,
+                tags=tags or [],
+                metadata=metadata or {},
+                status=Document.STATUS_UPLOADED,
+            )
         # Build doc description and chunks
         text_bytes = file_bytes
         if text_bytes:
@@ -249,7 +249,7 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
             )
         doc.status = Document.STATUS_INDEXED
         doc.save(update_fields=["description", "status", "updated_at"])
-	return str(doc.id)
+    return str(doc.id)
 
 
 @shared_task
