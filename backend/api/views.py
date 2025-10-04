@@ -141,15 +141,15 @@ def run_query(request):
 	mode = request.data.get("mode", "blended")
 	agentic = bool(request.data.get("agentic", False))
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
-    from orchestrator.engine import orchestrate_answer
-    result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic, conversation_id=request.data.get("conversation_id"))
+	from orchestrator.engine import orchestrate_answer
+	result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic, conversation_id=request.data.get("conversation_id"))
 	# Persist to conversation if provided
-    conv_id = request.data.get("conversation_id")
+	conv_id = request.data.get("conversation_id")
 	if is_auth and conv_id:
 		try:
 			conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
-            Message.objects.create(conversation=conv, role='user', content=q)
-            Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
+			Message.objects.create(conversation=conv, role='user', content=q)
+			Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
 			# Persist a better title once the first exchange completes. If current title is default-ish, replace it.
 			current_title = (conv.title or "").strip()
 			if not current_title or current_title.lower() in {"new chat", "chat", "untitled"}:
@@ -180,25 +180,25 @@ def run_query_stream(request):
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
 
 	try:
-        from orchestrator.engine import orchestrate_answer_stream
-    	def event_stream():
+		from orchestrator.engine import orchestrate_answer_stream
+		def event_stream():
 			buffer = []
 			try:
-	    			# Initial status hint
-	    			yield "event: status\n"
-	    			yield "data: Understanding your request…\n\n"
-	    			for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode, conversation_id=conv_id_param):
-	    				text = str(chunk)
-	    				# Interpret status sentinels
-	    				if text.startswith("__STATUS__:"):
-	    					status_msg = text.split(":", 1)[1]
-	    					yield "event: status\n"
-	    					yield f"data: {status_msg}\n\n"
-	    					continue
-	    				buffer.append(text)
-	    				# emit both data and a keep-alive comment to encourage flush across proxies
-	    				yield f": keep-alive\n\n"
-	    				yield f"data: {text}\n\n"
+				# Initial status hint
+				yield "event: status\n"
+				yield "data: Understanding your request…\n\n"
+				for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode, conversation_id=conv_id_param):
+					text = str(chunk)
+					# Interpret status sentinels
+					if text.startswith("__STATUS__:"):
+						status_msg = text.split(":", 1)[1]
+						yield "event: status\n"
+						yield f"data: {status_msg}\n\n"
+						continue
+					buffer.append(text)
+					# emit both data and a keep-alive comment to encourage flush across proxies
+					yield f": keep-alive\n\n"
+					yield f"data: {text}\n\n"
 				# Persist conversation messages at the end if conversation_id provided
 				conv_id_local = conv_id_param
 				if is_auth and conv_id_local:
