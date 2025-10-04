@@ -83,17 +83,17 @@ def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
 
 
 def _score_salience(mem: MemoryEntry) -> float:
-    now = datetime.now(timezone.utc)
-    # Prefer last_updated in metadata for recency, fallback to created_at
-    last_updated = None
-    try:
-        lu = (mem.metadata or {}).get("last_updated")
-        if lu:
-            last_updated = datetime.fromisoformat(lu.replace("Z", "+00:00"))
-    except Exception:
-        last_updated = None
-    base_time = last_updated or mem.created_at
-    age_days = max(0.0, (now - base_time).total_seconds() / 86400.0)
+	now = datetime.now(timezone.utc)
+	# Prefer last_updated in metadata for recency, fallback to created_at
+	last_updated = None
+	try:
+		lu = (mem.metadata or {}).get("last_updated")
+		if lu:
+			last_updated = datetime.fromisoformat(lu.replace("Z", "+00:00"))
+	except Exception:
+		last_updated = None
+	base_time = last_updated or mem.created_at
+	age_days = max(0.0, (now - base_time).total_seconds() / 86400.0)
 	recency = 1.0 / (1.0 + age_days)  # 0..1
 	freq = float(mem.metadata.get("frequency", 0))
 	frequency = min(1.0, freq / 10.0)
