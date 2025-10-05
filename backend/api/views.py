@@ -135,38 +135,37 @@ def docs_delete(request, doc_id):
 @permission_classes([AllowAny])
 @parser_classes([JSONParser])
 def run_query(request):
-	user = getattr(request, 'user', None)
-	is_auth = bool(user and user.is_authenticated)
-	artist_id = str(user.id) if is_auth else ""
-	artist_name = (user.username or user.email) if is_auth else "Artist"
-	q = request.data.get("query", "")
-	if not isinstance(q, str) or not q.strip():
-		return JsonResponse({"error": "invalid_query", "detail": "'query' must be a non-empty string."}, status=400)
-	agentic = bool(request.data.get("agentic", False))
-	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
-	from orchestrator.engine import orchestrate_answer
 	try:
+		user = getattr(request, 'user', None)
+		is_auth = bool(user and user.is_authenticated)
+		artist_id = str(user.id) if is_auth else ""
+		artist_name = (user.username or user.email) if is_auth else "Artist"
+		q = request.data.get("query", "")
+		if not isinstance(q, str) or not q.strip():
+			return JsonResponse({"error": "invalid_query", "detail": "'query' must be a non-empty string."}, status=400)
+		agentic = bool(request.data.get("agentic", False))
+		p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
+		from orchestrator.engine import orchestrate_answer
 		result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic, conversation_id=request.data.get("conversation_id"))
-	except Exception as e:
-		# Never surface a Django 500 HTML; return JSON with an error id
+		# Persist to conversation if provided
+		conv_id = request.data.get("conversation_id")
+		if is_auth and conv_id:
+			try:
+				conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
+				Message.objects.create(conversation=conv, role='user', content=q)
+				Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
+				# Persist a better title once the first exchange completes. If current title is default-ish, replace it.
+				current_title = (conv.title or "").strip()
+				if not current_title or current_title.lower() in {"new chat", "chat", "untitled"}:
+					conv.title = (q or "").strip()[:30] + ("..." if len((q or "").strip()) > 30 else "")
+					conv.save(update_fields=["title"])
+			except Conversation.DoesNotExist:
+				pass
+		return JsonResponse(result)
+	except Exception:
 		err_id = str(uuid.uuid4())
-		logging.exception("run_query failed | err_id=%s", err_id)
+		logging.exception("run_query top-level failed | err_id=%s", err_id)
 		return JsonResponse({"error": "internal_error", "error_id": err_id}, status=500)
-	# Persist to conversation if provided
-	conv_id = request.data.get("conversation_id")
-	if is_auth and conv_id:
-		try:
-			conv = Conversation.objects.get(id=conv_id, owner_id=user.id)
-			Message.objects.create(conversation=conv, role='user', content=q)
-			Message.objects.create(conversation=conv, role='assistant', content=result.get('answer', ''))
-			# Persist a better title once the first exchange completes. If current title is default-ish, replace it.
-			current_title = (conv.title or "").strip()
-			if not current_title or current_title.lower() in {"new chat", "chat", "untitled"}:
-				conv.title = (q or "").strip()[:30] + ("..." if len((q or "").strip()) > 30 else "")
-				conv.save(update_fields=["title"])
-		except Conversation.DoesNotExist:
-			pass
-	return JsonResponse(result)
 
 
 @api_view(["POST"]) 
