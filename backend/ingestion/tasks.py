@@ -219,11 +219,27 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
         text_for_desc = text[:1200] or (metadata or {}).get("text_preview") or (filename or "document")
         desc = f"{doc.title} — {text_for_desc}"
         doc.description = desc
+        doc.description_tokens = _count_tokens(desc)
         try:
             vec = client.embed(desc)[0]
-        except Exception:
+        except Exception as e:
+            import logging
+            logging.error(f"ingest_personal | embed_description failed for doc {doc.id}: {e}")
             vec = []
-        kb.upsert_description(document_id=str(doc.id), owner_id=str(artist_id), scope=doc.scope, title=doc.title, vector=vec)
+        
+        if vec:
+            try:
+                kb.upsert_description(
+                    document_id=str(doc.id),
+                    owner_id=str(artist_id),
+                    scope=doc.scope,
+                    title=doc.title,
+                    vector=vec
+                )
+            except Exception as e:
+                import logging
+                logging.error(f"ingest_personal | upsert_description failed for doc {doc.id}: {e}")
+                raise  # Re-raise to see full traceback
         chunks: List[str] = _chunk_text_tokens(text, target_tokens=800, overlap_tokens=100) if text else []
         for idx, ch in enumerate(chunks):
             summary = _summarize_chunk(client, ch, target_tokens=160)

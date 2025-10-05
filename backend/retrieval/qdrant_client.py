@@ -97,10 +97,19 @@ class KBIndex:
             "title": title,
         }
         point_id = _make_point_id(document_id)
-        self.client.upsert(
-            collection_name=self.c_descriptions,
-            points=[PointStruct(id=point_id, vector=list(vector), payload=payload)],
-        )
+        try:
+            self.client.upsert(
+                collection_name=self.c_descriptions,
+                points=[PointStruct(id=point_id, vector=list(vector), payload=payload)],
+            )
+        except Exception as e:
+            import logging
+            logging.error(
+                f"Qdrant upsert_description failed | "
+                f"doc_id={document_id} point_id={point_id} point_type={type(point_id).__name__} "
+                f"vec_len={len(vector)} payload={payload} | error={e}"
+            )
+            raise
 
     def upsert_chunk(
         self,
