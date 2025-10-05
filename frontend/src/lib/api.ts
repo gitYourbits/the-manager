@@ -80,9 +80,8 @@ export class ApiClient {
   }
 
   // Query
-  async runQuery(query: string, opts?: { mode?: string; agentic?: boolean; conversation_id?: string }) {
+  async runQuery(query: string, opts?: { agentic?: boolean; conversation_id?: string }) {
     const body: any = { query };
-    if (opts?.mode) body.mode = opts.mode;
     if (typeof opts?.agentic === "boolean") body.agentic = opts.agentic;
     if (opts?.conversation_id) body.conversation_id = opts.conversation_id;
     const resp = await fetch(`${this.baseUrl}/query/run`, {
@@ -93,9 +92,8 @@ export class ApiClient {
     return this.handle<{ answer: string; sources?: any[]; intent?: string; used_memories?: any[]; token_usage?: any; latency_ms?: number }>(resp);
   }
 
-  async streamQuery(query: string, opts?: { mode?: string; agentic?: boolean; conversation_id?: string; onChunk?: (t: string) => void; onStatus?: (s: string) => void; signal?: AbortSignal }) {
+  async streamQuery(query: string, opts?: { agentic?: boolean; conversation_id?: string; onChunk?: (t: string) => void; onStatus?: (s: string) => void; signal?: AbortSignal }) {
     const body: any = { query };
-    if (opts?.mode) body.mode = opts.mode;
     if (typeof opts?.agentic === "boolean") body.agentic = opts.agentic;
     if (opts?.conversation_id) body.conversation_id = opts.conversation_id;
     const resp = await fetch(`${this.baseUrl}/query/stream`, {

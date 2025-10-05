@@ -101,12 +101,25 @@ class KBIndex:
         vector: Sequence[float],
         limit: int = 5,
     ) -> List[Dict[str, Any]]:
-        must: List[Any] = [FieldCondition(key="scope", match=MatchValue(value=scopes[0]))] if len(scopes) == 1 else [
-            FieldCondition(key="scope", match=MatchValue(value=s)) for s in scopes
-        ]
+        # Scope filter: when multiple scopes, use any-of with separate conditions
+        must: List[Any] = []
+        if scopes:
+            if len(scopes) == 1:
+                must.append(FieldCondition(key="scope", match=MatchValue(value=scopes[0])))
+            else:
+                # Qdrant expects should-conditions for OR; put them into Filter with should
+                should_scopes = [FieldCondition(key="scope", match=MatchValue(value=s)) for s in scopes]
+                flt = Filter(should=should_scopes)
+            
+        # Owner filter (when personal scope is included)
         if owner_id:
-            must.append(FieldCondition(key="owner_id", match=MatchValue(value=owner_id)))
-        flt = Filter(must=must)
+            if 'flt' in locals() and getattr(flt, 'should', None):
+                flt.must = (getattr(flt, 'must', []) or []) + [FieldCondition(key="owner_id", match=MatchValue(value=owner_id))]
+            else:
+                flt = Filter(must=[FieldCondition(key="owner_id", match=MatchValue(value=owner_id))] + must)
+        else:
+            if 'flt' not in locals():
+                flt = Filter(must=must)
         res = self.client.search(collection_name=self.c_descriptions, query_vector=list(vector), limit=limit, query_filter=flt)
         out: List[Dict[str, Any]] = []
         for r in res:
@@ -126,10 +139,11 @@ class KBIndex:
         vector: Sequence[float],
         limit: int = 20,
     ) -> List[Dict[str, Any]]:
-        must = [FieldCondition(key="document_id", match=MatchValue(value=document_ids[0]))] if len(document_ids) == 1 else [
-            FieldCondition(key="document_id", match=MatchValue(value=d)) for d in document_ids
-        ]
-        flt = Filter(must=must)
+        # Filter for one or many doc_ids
+        if len(document_ids) == 1:
+            flt = Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=document_ids[0]))])
+        else:
+            flt = Filter(should=[FieldCondition(key="document_id", match=MatchValue(value=d)) for d in document_ids])
         res = self.client.search(collection_name=self.c_chunks, query_vector=list(vector), limit=limit, query_filter=flt)
         out: List[Dict[str, Any]] = []
         for r in res:

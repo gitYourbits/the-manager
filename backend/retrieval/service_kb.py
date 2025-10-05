@@ -27,19 +27,16 @@ def _embed_query(text: str) -> List[float]:
     return vecs[0] if vecs else []
 
 
-def target_documents(artist_id: Optional[str], mode: str, query_text: str, top_n: int = 3, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
-    """Return top document candidates via description similarity under the given scope.
-
-    mode: 'personal' | 'global' | 'blended'
-    """
+def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 3, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Return top document candidates via description similarity (personal + global when artist_id present)."""
     kb = KBIndex()
     qvec = _embed_query(query_text)
-    scopes: List[str] = []
-    if mode in ("personal", "blended") and artist_id:
-        scopes.append(Document.SCOPE_PERSONAL)
-    if mode in ("global", "blended"):
-        scopes.append(Document.SCOPE_GLOBAL)
-    results = kb.search_descriptions(owner_id=artist_id if Document.SCOPE_PERSONAL in scopes else None, scopes=scopes, vector=qvec, limit=top_n)
+    scopes: List[str] = [Document.SCOPE_GLOBAL]
+    owner: Optional[str] = None
+    if artist_id:
+        scopes = [Document.SCOPE_PERSONAL, Document.SCOPE_GLOBAL]
+        owner = artist_id
+    results = kb.search_descriptions(owner_id=owner, scopes=scopes, vector=qvec, limit=top_n)
     threshold = min_score
     if threshold is None:
         try:

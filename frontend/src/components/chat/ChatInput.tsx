@@ -7,14 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
 interface ChatInputProps {
-  onSend: (content: string, files?: File[], mode?: 'personal' | 'global' | 'blended') => void;
+  onSend: (content: string, files?: File[]) => void;
 }
 
 export const ChatInput = ({ onSend }: ChatInputProps) => {
   const [message, setMessage] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [mode, setMode] = useState<'personal' | 'global' | 'blended'>("blended");
   const { user } = useAuth();
   const { toast } = useToast();
 
@@ -23,7 +22,7 @@ export const ChatInput = ({ onSend }: ChatInputProps) => {
     if (!user) {
       toast({ title: 'Running as guest', description: 'Login for personalized memory and personal KB access.' });
     }
-    onSend(message, files.length > 0 ? files : undefined, mode);
+    onSend(message, files.length > 0 ? files : undefined);
     setMessage("");
     setFiles([]);
   };
@@ -100,19 +99,7 @@ export const ChatInput = ({ onSend }: ChatInputProps) => {
           />
         </div>
 
-        {/* Mode Selector */}
-        <div className="w-36">
-          <Select value={mode} onValueChange={(v) => setMode(v as any)}>
-            <SelectTrigger className="bg-secondary border-0">
-              <SelectValue placeholder="Mode" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="blended">Blended</SelectItem>
-              <SelectItem value="personal">Personal</SelectItem>
-              <SelectItem value="global">Global</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+        {/* Mode Selector removed (implicit blended behavior) */}
 
         <Button
           onClick={handleSend}

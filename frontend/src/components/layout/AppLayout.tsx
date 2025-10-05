@@ -110,7 +110,7 @@ export const AppLayout = () => {
     void doDelete();
   };
 
-  const addMessage = async (content: string, files?: File[], mode?: 'personal' | 'global' | 'blended') => {
+  const addMessage = async (content: string, files?: File[]) => {
     if (!activeChat) return;
 
     const userMessage: Message = {
@@ -150,7 +150,7 @@ export const AppLayout = () => {
       setLoading(true);
       // Show status text instead of an assistant placeholder bubble
       setStatusText('Understanding and retrieving context…');
-      const resp = await api.runQuery(content, { mode: mode || 'blended', conversation_id: user ? activeChat : undefined });
+      const resp = await api.runQuery(content, { conversation_id: user ? activeChat : undefined });
       const answer = resp?.answer || "";
       // Append the assistant answer as a new message
       const assistantMsg: Message = { id: (Date.now() + 2).toString(), content: answer, type: 'assistant', timestamp: new Date() };
@@ -189,6 +189,7 @@ export const AppLayout = () => {
           onSendMessage={addMessage}
           onNewChat={createNewChat}
           loading={loading}
+          statusText={statusText}
         />
       </div>
 

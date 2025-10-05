@@ -71,11 +71,12 @@ def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
     return []
 
 
-def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended", agentic: bool = False, conversation_id: str | None = None) -> Dict[str, Any]:
+
+def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], agentic: bool = False, conversation_id: str | None = None) -> Dict[str, Any]:
 	t0 = time.time()
 	intent = classify_intent(raw_query)
 	canonical = rewrite_query(raw_query)
-	logger.info("orchestrate | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
+	logger.info("orchestrate | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
 
     client = OpenAIClient()
     store_ids = []
@@ -136,8 +137,8 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	except Exception:
 		pass
 
-    # Qdrant-based targeting and chunk selection
-    docs = target_documents(artist_id or None, mode, canonical, top_n=3)
+	# Qdrant-based targeting and chunk selection
+	    docs = target_documents(artist_id or None, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
     # For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
     if intent == "rewrite_transform_document":
@@ -259,7 +260,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 
-def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], mode: str = "blended", conversation_id: str | None = None):
+def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], conversation_id: str | None = None):
     """Yield a final answer in small chunks after Qdrant-based retrieval.
 
     This preserves the streaming endpoint while avoiding OpenAI file_search.
@@ -269,7 +270,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     yield "__STATUS__:Understanding your request…"
     intent = classify_intent(raw_query)
     canonical = rewrite_query(raw_query)
-    logger.info("orchestrate_stream | artist_id=%s mode=%s intent=%s raw=%s canonical=%s", artist_id, mode, intent, raw_query, canonical)
+	logger.info("orchestrate_stream | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
 
     memories = []
     if getattr(settings, "MEMORY_ENABLED", True):
@@ -285,7 +286,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
 
     # Retrieve evidence via Qdrant
     yield "__STATUS__:Retrieving documents…"
-    docs = target_documents(artist_id or None, mode, canonical, top_n=3)
+	    docs = target_documents(artist_id or None, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
     if intent == "rewrite_transform_document":
         from docs.models import DocChunk
