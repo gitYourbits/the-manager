@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import os
 import hashlib
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid as uuid_lib
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -15,9 +16,26 @@ from qdrant_client.models import (
 )
 
 
-def _uuid_to_int(uuid_str: str) -> int:
-    """Convert UUID string to integer for Qdrant point ID."""
-    return int(hashlib.md5(uuid_str.encode()).hexdigest()[:16], 16)
+def _make_point_id(id_str: str) -> Union[str, int]:
+    """Convert string to valid Qdrant point ID (UUID or int).
+    
+    Qdrant accepts:
+    - UUID objects (or UUID strings in proper format)
+    - Unsigned integers
+    
+    We try to parse as UUID first, fallback to int hash.
+    """
+    # Try to parse as UUID
+    try:
+        parsed = uuid_lib.UUID(id_str)
+        return str(parsed)  # Return as UUID string
+    except (ValueError, AttributeError):
+        pass
+    
+    # Fallback: hash to positive integer
+    hash_bytes = hashlib.md5(id_str.encode()).digest()
+    # Take first 8 bytes, convert to int, ensure positive
+    return int.from_bytes(hash_bytes[:8], byteorder='big', signed=False)
 
 
 class KBIndex:
@@ -78,7 +96,7 @@ class KBIndex:
             "scope": scope,
             "title": title,
         }
-        point_id = _uuid_to_int(document_id)
+        point_id = _make_point_id(document_id)
         self.client.upsert(
             collection_name=self.c_descriptions,
             points=[PointStruct(id=point_id, vector=list(vector), payload=payload)],
@@ -110,7 +128,7 @@ class KBIndex:
             "ordinal": ordinal,
             "section": section,
         }
-        pid = _uuid_to_int(point_id)
+        pid = _make_point_id(point_id)
         self.client.upsert(
             collection_name=self.c_chunks,
             points=[PointStruct(id=pid, vector=list(vector), payload=payload)],
