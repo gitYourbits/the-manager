@@ -33,23 +33,31 @@ def _embed_query(text: str) -> List[float]:
 
 def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 5, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
     """Return top document candidates via description similarity (personal + global when artist_id present)."""
+    import logging
+    logging.info(f"target_documents | artist_id={artist_id}, query='{query_text[:50]}...', top_n={top_n}")
+    
     kb = KBIndex()
     # Ensure collections exist (idempotent, checks before creating)
     try:
         kb.ensure_collections()
     except Exception as e:
-        import logging
         logging.warning(f"target_documents | ensure_collections failed: {e}")
     
     qvec = _embed_query(query_text)
     if not qvec:
+        logging.warning("target_documents | embedding failed, returning empty results")
         return []
+    
     scopes: List[str] = [Document.SCOPE_GLOBAL]
     owner: Optional[str] = None
     if artist_id:
         scopes = [Document.SCOPE_PERSONAL, Document.SCOPE_GLOBAL]
         owner = artist_id
+    
+    logging.info(f"target_documents | searching with scopes={scopes}, owner={owner}, vector_dim={len(qvec)}")
     results = kb.search_descriptions(owner_id=owner, scopes=scopes, vector=qvec, limit=top_n)
+    logging.info(f"target_documents | found {len(results)} documents: {[r.get('title', 'unknown') for r in results]}")
+    
     # Return all results without threshold filtering - let LLM rerank based on relevance
     return results
 
@@ -59,24 +67,37 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
 
     Returns chunk metadata with scores and attaches local DB info for section/ordinal.
     """
+    import logging
+    logging.info(f"select_chunks_for_docs | query='{query_text[:50]}...', doc_ids={document_ids}, top_k={top_k}")
+    
     if not document_ids:
+        logging.warning("select_chunks_for_docs | no document_ids provided")
         return []
+    
     kb = KBIndex()
     qvec = _embed_query(query_text)
     if not qvec:
+        logging.warning("select_chunks_for_docs | embedding failed")
         return []
+    
     res = kb.search_chunks(document_ids=list(document_ids), vector=qvec, limit=top_k)
+    logging.info(f"select_chunks_for_docs | found {len(res)} chunks from Qdrant")
+    
     # enrich from DB
     by_doc: Dict[str, Dict[int, DocChunk]] = {}
     chunks = DocChunk.objects.filter(document_id__in=document_ids)
+    logging.info(f"select_chunks_for_docs | found {chunks.count()} chunks in DB")
+    
     for ch in chunks:
         by_doc.setdefault(str(ch.document_id), {})[int(ch.ordinal)] = ch
+    
     out: List[Dict[str, Any]] = []
     for r in res:
         d = str(r.get("document_id"))
         o = int(r.get("ordinal", 0))
         ch = by_doc.get(d, {}).get(o)
         if not ch:
+            logging.warning(f"select_chunks_for_docs | chunk not found in DB: doc={d}, ordinal={o}")
             continue
         out.append({
             "document_id": d,
@@ -88,6 +109,8 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
             "summary_text": ch.summary_text,
             "summary_tokens": int(ch.summary_tokens or 0) or _count_tokens(ch.summary_text or ""),
         })
+    
+    logging.info(f"select_chunks_for_docs | returning {len(out)} chunks")
     # Return all chunks without threshold filtering - let LLM rerank based on relevance
     # Results are already sorted by similarity score descending
     return out
