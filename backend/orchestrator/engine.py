@@ -78,8 +78,8 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	canonical = rewrite_query(raw_query)
 	logger.info("orchestrate | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
 
-    client = OpenAIClient()
-    store_ids = []
+	client = OpenAIClient()
+	store_ids = []
 	memories = []
 	if getattr(settings, "MEMORY_ENABLED", True):
 		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
@@ -128,74 +128,74 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		pass
 
 	# Qdrant-based targeting and chunk selection
-    docs = target_documents(artist_id or None, canonical, top_n=3)
-    doc_ids = [d.get("document_id") for d in docs]
-    # For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
-    if intent == "rewrite_transform_document":
-        # Fetch all chunks for doc_ids in ordinal order from DB
-        from docs.models import DocChunk
-        all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
-        all_chunks = [
-            {
-                "document_id": str(ch.document_id),
-                "ordinal": int(ch.ordinal),
-                "section": ch.section,
-                "score": 1.0,
-                "chunk_text": ch.chunk_text,
-                "chunk_tokens": int(ch.chunk_tokens or 0),
-                "summary_text": ch.summary_text,
-                "summary_tokens": int(ch.summary_tokens or 0),
-            }
-            for ch in all_chunks_qs
-        ]
-        chunks = all_chunks
-    else:
-        chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
-    # Budget management
-    budgets = allocate()
-    total_budget = budgets["total"]
-    evidence_budget = budgets["evidence"]
-    titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
-    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
+	docs = target_documents(artist_id or None, canonical, top_n=3)
+	doc_ids = [d.get("document_id") for d in docs]
+	# For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
+	if intent == "rewrite_transform_document":
+		# Fetch all chunks for doc_ids in ordinal order from DB
+		from docs.models import DocChunk
+		all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
+		all_chunks = [
+			{
+				"document_id": str(ch.document_id),
+				"ordinal": int(ch.ordinal),
+				"section": ch.section,
+				"score": 1.0,
+				"chunk_text": ch.chunk_text,
+				"chunk_tokens": int(ch.chunk_tokens or 0),
+				"summary_text": ch.summary_text,
+				"summary_tokens": int(ch.summary_tokens or 0),
+			}
+			for ch in all_chunks_qs
+		]
+		chunks = all_chunks
+	else:
+		chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
+	# Budget management
+	budgets = allocate()
+	total_budget = budgets["total"]
+	evidence_budget = budgets["evidence"]
+	titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
+	context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
 
-    mem_text = ""
-    if memories:
-        # Fit memories under their sub-budget
-        mem_budget = budgets["memories"]
-        used_mem_tokens = 0
-        mem_lines = []
-        for m in memories:
-            t = (m.get("text") or "").strip()
-            if not t:
-                continue
-            from orchestrator.budget import count_tokens as _ct
-            need = _ct(t)
-            if used_mem_tokens + need > mem_budget:
-                break
-            mem_lines.append(f"- {t}")
-            used_mem_tokens += need
-        if mem_lines:
-            mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
+	mem_text = ""
+	if memories:
+		# Fit memories under their sub-budget
+		mem_budget = budgets["memories"]
+		used_mem_tokens = 0
+		mem_lines = []
+		for m in memories:
+			t = (m.get("text") or "").strip()
+			if not t:
+				continue
+			from orchestrator.budget import count_tokens as _ct
+			need = _ct(t)
+			if used_mem_tokens + need > mem_budget:
+				break
+			mem_lines.append(f"- {t}")
+			used_mem_tokens += need
+		if mem_lines:
+			mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 
-    user_prompt = (
-        f"Query: {canonical}\n\n"
-        f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
-        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
-    )
+	user_prompt = (
+		f"Query: {canonical}\n\n"
+		f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
+		f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
+	)
 
     # Clarifier path for vague/under-specified queries when evidence is empty
-    try:
-        if _should_clarify(canonical, intent, context_text, memories):
-            clarifier = client.generate(
-                system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
-                user_prompt=f"User query: {raw_query}\nReturn only the question.",
-            ).strip()
-            final_answer = clarifier or "Could you clarify what you want me to do exactly?"
-        else:
-            final_answer = client.generate(system_prompt, user_prompt)
-    except Exception as gen_err:
-        logger.exception("orchestrate.generate failed")
-        final_answer = "I hit an internal error generating the response. Please try again in a moment."
+	try:
+		if _should_clarify(canonical, intent, context_text, memories):
+			clarifier = client.generate(
+				system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
+				user_prompt=f"User query: {raw_query}\nReturn only the question.",
+			).strip()
+			final_answer = clarifier or "Could you clarify what you want me to do exactly?"
+		else:
+			final_answer = client.generate(system_prompt, user_prompt)
+	except Exception as gen_err:
+		logger.exception("orchestrate.generate failed")
+		final_answer = "I hit an internal error generating the response. Please try again in a moment."
     used_store_ids = []
 
 	# Agentic validation (opt-in)
@@ -215,24 +215,24 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 
 	latency_ms = int((time.time() - t0) * 1000)
 
-    # Follow-up generation removed: no suggestion is generated or persisted.
+	# Follow-up generation removed: no suggestion is generated or persisted.
 
-    try:
-        with transaction.atomic():
-            RetrievalLog.objects.create(
-                artist_id=artist_id,
-                query=raw_query,
-                intent=intent,
-                used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
-                used_memories={"items": memories},
-                response_summary=final_answer,
-                token_usage={},
-                latency_ms=latency_ms,
-                agentic_score=agentic_score,
-                agentic_pass=agentic_pass,
-            )
-    except Exception:
-        logger.exception("orchestrate | retrieval_log_create failed")
+	try:
+		with transaction.atomic():
+			RetrievalLog.objects.create(
+				artist_id=artist_id,
+				query=raw_query,
+				intent=intent,
+				used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
+				used_memories={"items": memories},
+				response_summary=final_answer,
+				token_usage={},
+				latency_ms=latency_ms,
+				agentic_score=agentic_score,
+				agentic_pass=agentic_pass,
+			)
+	except Exception:
+		logger.exception("orchestrate | retrieval_log_create failed")
     # Update episodic + blocks and short-term
     try:
         from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
@@ -241,7 +241,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         extract_blocks_and_persist(artist_id, conversation_id, final_answer)
     except Exception:
         pass
-    logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
+	logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
 
 	return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
@@ -272,7 +272,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
 
     # Retrieve evidence via Qdrant
     yield "__STATUS__:Retrieving documents…"
-	    docs = target_documents(artist_id or None, canonical, top_n=3)
+    docs = target_documents(artist_id or None, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
     if intent == "rewrite_transform_document":
         from docs.models import DocChunk
