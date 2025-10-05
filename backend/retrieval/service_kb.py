@@ -31,7 +31,7 @@ def _embed_query(text: str) -> List[float]:
         return []
 
 
-def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 3, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
+def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 5, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
     """Return top document candidates via description similarity (personal + global when artist_id present)."""
     kb = KBIndex()
     # Ensure collections exist (idempotent, checks before creating)
@@ -50,16 +50,11 @@ def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 3, 
         scopes = [Document.SCOPE_PERSONAL, Document.SCOPE_GLOBAL]
         owner = artist_id
     results = kb.search_descriptions(owner_id=owner, scopes=scopes, vector=qvec, limit=top_n)
-    threshold = min_score
-    if threshold is None:
-        try:
-            threshold = float(getattr(settings, "RETRIEVAL_MIN_DOC_SCORE", 0.05))
-        except Exception:
-            threshold = 0.05
-    return [r for r in results if float(r.get("score", 0.0)) >= float(threshold or 0.0)]
+    # Return all results without threshold filtering - let LLM rerank based on relevance
+    return results
 
 
-def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: int = 12, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
+def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: int = 20, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
     """Vector search over chunks within targeted documents.
 
     Returns chunk metadata with scores and attaches local DB info for section/ordinal.
@@ -93,15 +88,8 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
             "summary_text": ch.summary_text,
             "summary_tokens": int(ch.summary_tokens or 0) or _count_tokens(ch.summary_text or ""),
         })
-    # Score threshold filtering
-    threshold = min_score
-    if threshold is None:
-        try:
-            threshold = float(getattr(settings, "RETRIEVAL_MIN_CHUNK_SCORE", 0.1))
-        except Exception:
-            threshold = 0.1
-    out = [o for o in out if float(o.get("score", 0.0)) >= float(threshold or 0.0)]
-    # already sorted by score desc, keep as-is
+    # Return all chunks without threshold filtering - let LLM rerank based on relevance
+    # Results are already sorted by similarity score descending
     return out
 
 
