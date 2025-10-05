@@ -32,14 +32,30 @@ def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Di
 
 
 def _should_clarify(query: str, intent: str, context_text: str, memories: List[Dict[str, Any]]) -> bool:
+    """Only clarify for truly vague/ambiguous queries that need context.
+    
+    Do NOT clarify for:
+    - Greetings, introductions, capability questions
+    - General knowledge questions
+    - Specific questions (even if no evidence; let LLM handle gracefully)
+    """
     q = (query or "").strip().lower()
-    if len(q) < 40 and not context_text and not (memories or []):
+    
+    # Greetings, meta-queries about capabilities → LLM should handle naturally
+    greeting_meta = {"hello", "hi", "hey", "introduce", "what can you do", "who are you", "help", "capabilities"}
+    if any(g in q for g in greeting_meta):
+        return False
+    
+    # Very short ambiguous pronouns with no context → clarify
+    pronouns = {"that", "it", "those", "these", "the one", "as before"}
+    if len(q) < 15 and any(p == w for p in pronouns for w in q.split()) and not context_text and not memories:
         return True
-    pronouns = {"that", "it", "those", "these", "above", "the one", "as before"}
-    if any(p in q for p in pronouns) and not context_text:
+    
+    # Vague action verbs with no subject and no context → clarify
+    vague_actions = {"do it", "fix it", "change it", "update it", "remove it", "show me"}
+    if any(va in q for va in vague_actions) and not context_text and not memories:
         return True
-    if intent in {"unknown"} and not context_text:
-        return True
+    
     return False
 
 
