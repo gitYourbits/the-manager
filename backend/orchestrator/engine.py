@@ -217,19 +217,22 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 
     # Follow-up generation removed: no suggestion is generated or persisted.
 
-    with transaction.atomic():
-        RetrievalLog.objects.create(
-            artist_id=artist_id,
-            query=raw_query,
-            intent=intent,
-            used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
-            used_memories={"items": memories},
-            response_summary=final_answer,
-            token_usage={},
-            latency_ms=latency_ms,
-            agentic_score=agentic_score,
-            agentic_pass=agentic_pass,
-        )
+    try:
+        with transaction.atomic():
+            RetrievalLog.objects.create(
+                artist_id=artist_id,
+                query=raw_query,
+                intent=intent,
+                used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
+                used_memories={"items": memories},
+                response_summary=final_answer,
+                token_usage={},
+                latency_ms=latency_ms,
+                agentic_score=agentic_score,
+                agentic_pass=agentic_pass,
+            )
+    except Exception:
+        logger.exception("orchestrate | retrieval_log_create failed")
     # Update episodic + blocks and short-term
     try:
         from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
@@ -361,7 +364,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
         persist_short_term_and_rollup(artist_id, raw_query, text)
         extract_blocks_and_persist(artist_id, conversation_id, text)
     except Exception:
-        pass
+        logger.exception("orchestrate_stream | post_persist failed")
     logger.info("orchestrate_stream | done | latency_ms=%s answer_chars=%s", latency_ms, len(text or ""))
 
 

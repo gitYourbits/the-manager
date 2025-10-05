@@ -10,6 +10,8 @@ from django.db.models import Q
 import json
 
 from docs.models import Document
+import logging
+import uuid
 from common.openai_utils import OpenAIClient
 from conversations.models import Conversation, Message
 
@@ -143,7 +145,13 @@ def run_query(request):
 	agentic = bool(request.data.get("agentic", False))
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
 	from orchestrator.engine import orchestrate_answer
-	result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic, conversation_id=request.data.get("conversation_id"))
+	try:
+		result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic, conversation_id=request.data.get("conversation_id"))
+	except Exception as e:
+		# Never surface a Django 500 HTML; return JSON with an error id
+		err_id = str(uuid.uuid4())
+		logging.exception("run_query failed | err_id=%s", err_id)
+		return JsonResponse({"error": "internal_error", "error_id": err_id}, status=500)
 	# Persist to conversation if provided
 	conv_id = request.data.get("conversation_id")
 	if is_auth and conv_id:
@@ -220,11 +228,16 @@ def run_query_stream(request):
 		resp['X-Accel-Buffering'] = 'no'
 		resp['Connection'] = 'keep-alive'
 		return resp
-	except Exception:
-		# fallback to non-streaming
-		from orchestrator.engine import orchestrate_answer
-		result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic)
-		return JsonResponse(result)
+		except Exception:
+			# fallback to non-streaming
+			from orchestrator.engine import orchestrate_answer
+			try:
+				result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic)
+			except Exception:
+				err_id = str(uuid.uuid4())
+				logging.exception("run_query_stream fallback failed | err_id=%s", err_id)
+				return JsonResponse({"error": "internal_error", "error_id": err_id}, status=500)
+			return JsonResponse(result)
 
 
 @api_view(["GET"]) 
