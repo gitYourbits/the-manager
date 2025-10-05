@@ -144,6 +144,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         pass
 
     # Qdrant-based targeting and chunk selection
+    logger.info("orchestrate | calling target_documents with artist_id=%s, canonical=%s", artist_id, canonical)
     try:
         docs = target_documents(artist_id or None, canonical, top_n=3)
         logger.info("orchestrate | target_documents returned %d docs: %s", len(docs), [d.get("title", "unknown") for d in docs])
@@ -290,6 +291,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
 
     # Retrieve evidence via Qdrant
     yield "__STATUS__:Retrieving documents…"
+    logger.info("orchestrate_stream | calling target_documents with artist_id=%s, canonical=%s", artist_id, canonical)
     try:
         docs = target_documents(artist_id or None, canonical, top_n=3)
         logger.info("orchestrate_stream | target_documents returned %d docs: %s", len(docs), [d.get("title", "unknown") for d in docs])
