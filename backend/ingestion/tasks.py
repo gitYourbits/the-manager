@@ -41,6 +41,51 @@ def _clean_text(text: str) -> str:
     return cleaned
 
 
+def _extract_text_from_file(file_bytes: bytes, content_type: Optional[str], filename: Optional[str]) -> str:
+    """Extract text from various file formats."""
+    import logging
+    import io
+    
+    # Try to infer type from filename or content_type
+    ext = (filename or "").lower().split('.')[-1] if filename else ""
+    mime = (content_type or "").lower()
+    
+    # DOCX files
+    if ext == "docx" or "wordprocessingml" in mime or "vnd.openxmlformats" in mime:
+        try:
+            from docx import Document as DocxDocument
+            doc = DocxDocument(io.BytesIO(file_bytes))
+            text = "\n\n".join([para.text for para in doc.paragraphs if para.text.strip()])
+            logging.info(f"_extract_text_from_file | extracted {len(text)} chars from DOCX")
+            return text
+        except Exception as e:
+            logging.error(f"_extract_text_from_file | DOCX parsing failed: {e}")
+    
+    # PDF files
+    if ext == "pdf" or "pdf" in mime:
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(file_bytes))
+            text = "\n\n".join([page.extract_text() for page in reader.pages if page.extract_text()])
+            logging.info(f"_extract_text_from_file | extracted {len(text)} chars from PDF")
+            return text
+        except Exception as e:
+            logging.error(f"_extract_text_from_file | PDF parsing failed: {e}")
+    
+    # Plain text files (TXT, MD, etc.)
+    if ext in ("txt", "md", "markdown", "json", "csv", "log") or "text/plain" in mime or not mime:
+        try:
+            text = file_bytes.decode("utf-8", errors="ignore")
+            logging.info(f"_extract_text_from_file | decoded {len(text)} chars as UTF-8")
+            return text
+        except Exception as e:
+            logging.error(f"_extract_text_from_file | UTF-8 decoding failed: {e}")
+    
+    # Fallback: try UTF-8 decode
+    logging.warning(f"_extract_text_from_file | unknown format (type={content_type}, filename={filename}), trying UTF-8")
+    return file_bytes.decode("utf-8", errors="ignore")
+
+
 def _chunk_text_tokens(text: str, target_tokens: int = 800, overlap_tokens: int = 100) -> list[str]:
     if not text:
         return []
@@ -160,9 +205,8 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
                 status=Document.STATUS_UPLOADED,
             )
         # Build doc description and chunks
-        text_bytes = file_bytes
-        if text_bytes:
-            text = text_bytes.decode("utf-8", errors="ignore")
+        if file_bytes:
+            text = _extract_text_from_file(file_bytes, content_type, filename)
             text = _clean_text(text)  # Remove NUL bytes and control chars
         else:
             # Accept optional text in metadata for non-file uploads
@@ -228,9 +272,8 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
                 status=Document.STATUS_UPLOADED,
             )
         # Build doc description and chunks
-        text_bytes = file_bytes
-        if text_bytes:
-            text = text_bytes.decode("utf-8", errors="ignore")
+        if file_bytes:
+            text = _extract_text_from_file(file_bytes, content_type, filename)
             text = _clean_text(text)  # Remove NUL bytes and control chars
         else:
             text = _clean_text((metadata or {}).get("text", ""))
