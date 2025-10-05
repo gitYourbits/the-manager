@@ -144,8 +144,12 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         pass
 
     # Qdrant-based targeting and chunk selection
-    docs = target_documents(artist_id or None, canonical, top_n=3)
-    logger.info("orchestrate | target_documents returned %d docs: %s", len(docs), [d.get("title", "unknown") for d in docs])
+    try:
+        docs = target_documents(artist_id or None, canonical, top_n=3)
+        logger.info("orchestrate | target_documents returned %d docs: %s", len(docs), [d.get("title", "unknown") for d in docs])
+    except Exception as e:
+        logger.error("orchestrate | target_documents failed: %s", str(e))
+        docs = []
     doc_ids = [d.get("document_id") for d in docs]
     # For rewrite intent or when full document context is needed, prefer ordered full-chunk materialization
     if intent == "rewrite_transform_document" or needs_full_document:
@@ -286,8 +290,12 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
 
     # Retrieve evidence via Qdrant
     yield "__STATUS__:Retrieving documents…"
-    docs = target_documents(artist_id or None, canonical, top_n=3)
-    logger.info("orchestrate_stream | target_documents returned %d docs: %s", len(docs), [d.get("title", "unknown") for d in docs])
+    try:
+        docs = target_documents(artist_id or None, canonical, top_n=3)
+        logger.info("orchestrate_stream | target_documents returned %d docs: %s", len(docs), [d.get("title", "unknown") for d in docs])
+    except Exception as e:
+        logger.error("orchestrate_stream | target_documents failed: %s", str(e))
+        docs = []
     doc_ids = [d.get("document_id") for d in docs]
     if intent == "rewrite_transform_document" or needs_full_document:
         from docs.models import DocChunk
