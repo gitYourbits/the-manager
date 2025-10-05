@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from qdrant_client import QdrantClient
@@ -12,6 +13,11 @@ from qdrant_client.models import (
     FieldCondition,
     MatchValue,
 )
+
+
+def _uuid_to_int(uuid_str: str) -> int:
+    """Convert UUID string to integer for Qdrant point ID."""
+    return int(hashlib.md5(uuid_str.encode()).hexdigest()[:16], 16)
 
 
 class KBIndex:
@@ -58,15 +64,24 @@ class KBIndex:
         title: str,
         vector: Sequence[float],
     ) -> None:
+        """Upsert document description embedding into Qdrant.
+        
+        Point ID is derived from document_id hash for consistency.
+        Payload stores the original document_id as string for filtering.
+        """
+        if not vector or len(vector) == 0:
+            # Skip upsert if no vector
+            return
         payload = {
             "document_id": document_id,
-            "owner_id": owner_id,
+            "owner_id": owner_id or "",  # Qdrant doesn't handle None well in filters
             "scope": scope,
             "title": title,
         }
+        point_id = _uuid_to_int(document_id)
         self.client.upsert(
             collection_name=self.c_descriptions,
-            points=[PointStruct(id=document_id, vector=list(vector), payload=payload)],
+            points=[PointStruct(id=point_id, vector=list(vector), payload=payload)],
         )
 
     def upsert_chunk(
@@ -80,16 +95,25 @@ class KBIndex:
         section: str,
         vector: Sequence[float],
     ) -> None:
+        """Upsert chunk embedding into Qdrant.
+        
+        Point ID is provided as string (e.g., "doc_uuid_0") and hashed to int.
+        Payload stores document_id, owner_id, scope, ordinal, section for filtering.
+        """
+        if not vector or len(vector) == 0:
+            # Skip upsert if no vector
+            return
         payload = {
             "document_id": document_id,
-            "owner_id": owner_id,
+            "owner_id": owner_id or "",  # Qdrant doesn't handle None well in filters
             "scope": scope,
             "ordinal": ordinal,
             "section": section,
         }
+        pid = _uuid_to_int(point_id)
         self.client.upsert(
             collection_name=self.c_chunks,
-            points=[PointStruct(id=point_id, vector=list(vector), payload=payload)],
+            points=[PointStruct(id=pid, vector=list(vector), payload=payload)],
         )
 
     # ---- search ----
@@ -101,30 +125,53 @@ class KBIndex:
         vector: Sequence[float],
         limit: int = 5,
     ) -> List[Dict[str, Any]]:
-        # Scope filter: when multiple scopes, use any-of with separate conditions
+        """Search document descriptions by vector similarity.
+        
+        Filters:
+        - scopes: Match any of the provided scopes (personal, global)
+        - owner_id: When provided, includes personal docs for this user + global docs
+        
+        Returns documents sorted by similarity score descending.
+        """
+        # Build filter conditions
         must: List[Any] = []
+        should: List[Any] = []
+        
+        # Scope filter
         if scopes:
             if len(scopes) == 1:
                 must.append(FieldCondition(key="scope", match=MatchValue(value=scopes[0])))
             else:
-                # Qdrant expects should-conditions for OR; put them into Filter with should
-                should_scopes = [FieldCondition(key="scope", match=MatchValue(value=s)) for s in scopes]
-                flt = Filter(should=should_scopes)
-            
-        # Owner filter (when personal scope is included)
+                # Multiple scopes: use should (OR)
+                should.extend([FieldCondition(key="scope", match=MatchValue(value=s)) for s in scopes])
+        
+        # Owner filter: match owner_id OR empty string (global docs)
         if owner_id:
-            if 'flt' in locals() and getattr(flt, 'should', None):
-                flt.must = (getattr(flt, 'must', []) or []) + [FieldCondition(key="owner_id", match=MatchValue(value=owner_id))]
-            else:
-                flt = Filter(must=[FieldCondition(key="owner_id", match=MatchValue(value=owner_id))] + must)
+            # When querying personal+global: owner_id matches user OR ""
+            should.append(FieldCondition(key="owner_id", match=MatchValue(value=owner_id)))
+            should.append(FieldCondition(key="owner_id", match=MatchValue(value="")))
+        
+        # Construct filter
+        if should and must:
+            flt = Filter(must=must, should=should, min_should_match=1)
+        elif should:
+            flt = Filter(should=should, min_should_match=1)
+        elif must:
+            flt = Filter(must=must)
         else:
-            if 'flt' not in locals():
-                flt = Filter(must=must)
+            flt = None
+        
         try:
-            res = self.client.search(collection_name=self.c_descriptions, query_vector=list(vector), limit=limit, query_filter=flt)
+            res = self.client.search(
+                collection_name=self.c_descriptions,
+                query_vector=list(vector),
+                limit=limit,
+                query_filter=flt,
+            )
         except Exception:
             # Collection may not exist yet or Qdrant not ready; treat as no results
             return []
+        
         out: List[Dict[str, Any]] = []
         for r in res:
             payload = getattr(r, "payload", {}) or {}

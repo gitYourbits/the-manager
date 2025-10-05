@@ -60,6 +60,11 @@ def _should_clarify(query: str, intent: str, context_text: str, memories: List[D
 
 
 def _ensure_personal_store_id(artist_id: str) -> str:
+    """Legacy function retained for ingestion tasks compatibility.
+    
+    Creates/retrieves OpenAI vector store IDs for backward compatibility.
+    Not used in the main retrieval path (Qdrant is primary).
+    """
     client = OpenAIClient()
     # Prefer DB binding first to avoid creating empty stores
     from docs.models import VectorStoreBinding, Document
@@ -80,11 +85,6 @@ def _ensure_personal_store_id(artist_id: str) -> str:
     VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=artist_id, defaults={"vector_store_id": vsid})
     User.objects.filter(id=artist_id).update(openai_vector_store_id=vsid)
     return vsid
-
-
-def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
-    # Deprecated with Qdrant; retained to avoid wide changes in return payloads
-    return []
 
 
 
@@ -280,9 +280,6 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
         yield "__STATUS__:Retrieving relevant memories…"
         pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1, current_conversation_id=conversation_id)
         memories = (pack.get("blocks") or []) + (pack.get("episodics") or [])
-    if getattr(settings, "MEMORY_ENABLED", True):
-        pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1)
-        memories = (pack.get("blocks") or []) + (pack.get("episodics") or [])
 
     system_prompt = build_system_prompt(artist_name, persona)
 
@@ -341,22 +338,19 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
 
     # Clarifier for streaming as well
     yield "__STATUS__:Generating answer…"
-    if _should_clarify(canonical, intent, context_text, memories):
-        try:
+    try:
+        if _should_clarify(canonical, intent, context_text, memories):
             text = OpenAIClient().generate(
                 system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
                 user_prompt=f"User query: {raw_query}\nReturn only the question.",
             ).strip()
             text = text or "Could you clarify what you want me to do exactly?"
-        except Exception:
-            text = "Could you clarify what you want me to do exactly?"
-        # Stream just the clarifier question
-        chunk_size = 500
-        for i in range(0, len(text), chunk_size):
-            yield text[i:i+chunk_size]
-        # Log and persist as usual below
-    else:
-        text = OpenAIClient().generate(system_prompt, user_prompt)
+        else:
+            text = OpenAIClient().generate(system_prompt, user_prompt)
+    except Exception:
+        logger.exception("orchestrate_stream.generate failed")
+        text = "I hit an internal error generating the response. Please try again in a moment."
+    
     # Stream as small chunks
     chunk_size = 500
     for i in range(0, len(text), chunk_size):
