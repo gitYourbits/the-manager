@@ -25,8 +25,8 @@ SHORT_TERM_CHAR_BUDGET = int(getattr(settings, "MEMORY_SHORT_TERM_CHAR_BUDGET", 
 def _cosine(a: List[float], b: List[float]) -> float:
 	if not a or not b or len(a) != len(b):
 		return 0.0
-	import numpy as np  # optional; fallback below
 	try:
+		import numpy as np  # type: ignore
 		va = np.array(a, dtype=float)
 		vb = np.array(b, dtype=float)
 		denom = (np.linalg.norm(va) * np.linalg.norm(vb)) or 1.0
@@ -75,7 +75,12 @@ def compute_embedding_for_memory(mem: MemoryEntry) -> List[float]:
 	text = mem.content or ""
 	embed_char_budget = int(getattr(settings, "MEMORY_EMBED_CHAR_BUDGET", 8000))
 	text_for_embedding = text[:embed_char_budget]
-	vec = client.embed(text_for_embedding)[0]
+	try:
+		vecs = client.embed(text_for_embedding)
+		vec = vecs[0] if vecs else []
+	except Exception:
+		logger.exception("memory.compute_embedding failed; using empty vector")
+		vec = []
 	mem.embedding_vector = vec
 	mem.save(update_fields=["embedding_vector"])
 	logger.info("memory.compute_embedding | id=%s type=%s vec_dim=%s", mem.id, mem.type, len(vec or []))
@@ -95,9 +100,10 @@ def _score_salience(mem: MemoryEntry) -> float:
 	base_time = last_updated or mem.created_at
 	age_days = max(0.0, (now - base_time).total_seconds() / 86400.0)
 	recency = 1.0 / (1.0 + age_days)  # 0..1
-	freq = float(mem.metadata.get("frequency", 0))
+	meta = mem.metadata or {}
+	freq = float(meta.get("frequency", 0))
 	frequency = min(1.0, freq / 10.0)
-	explicit = float(mem.metadata.get("explicit_importance", 0.0))  # 0..1 expected
+	explicit = float(meta.get("explicit_importance", 0.0))  # 0..1 expected
 	return ALPHA * recency + BETA * frequency + GAMMA * explicit
 
 
@@ -119,7 +125,14 @@ def touch_frequency(mem: MemoryEntry) -> None:
 
 def get_relevant(artist_id: str, query: str, top_m: int = 3) -> List[Dict[str, Any]]:
 	client = OpenAIClient()
-	qvec = client.embed(query)[0]
+	try:
+		vecs = client.embed(query or "")
+		qvec = vecs[0] if vecs else []
+	except Exception:
+		logger.exception("memory.get_relevant embed failed; returning empty")
+		qvec = []
+	if not qvec:
+		return []
 	candidates = MemoryEntry.objects.filter(artist_id=artist_id).only("id", "content", "embedding_vector", "salience_score", "type").order_by("-salience_score", "-created_at")[:200]
 	scored: List[Tuple[float, Dict[str, Any]]] = []
 	for m in candidates:
@@ -224,8 +237,15 @@ def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_li
     - Select top-k BLOCK by similarity × salience
     - Include top episodic summary overall; optionally include a cross-chat episodic
     """
-    client = OpenAIClient()
-    qvec = client.embed(query)[0]
+	client = OpenAIClient()
+	try:
+		vecs = client.embed(query or "")
+		qvec = vecs[0] if vecs else []
+	except Exception:
+		logger.exception("memory.get_memory_pack embed failed; returning empty pack")
+		qvec = []
+	if not qvec:
+		return {"blocks": [], "episodics": []}
     cands = MemoryEntry.objects.filter(artist_id=artist_id).only("id","type","content","embedding_vector","salience_score","metadata","conversation_id").order_by("-created_at")[:300]
     blocks: list[tuple[float, MemoryEntry]] = []
     episodics: list[tuple[float, MemoryEntry]] = []
