@@ -209,16 +209,20 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
         f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
     )
+    logger.info("orchestrate | user_prompt_len=%d, context_included=%s", len(user_prompt), bool(context_text))
 
     # Clarifier path for vague/under-specified queries when evidence is empty
     try:
-        if _should_clarify(canonical, intent, context_text, memories):
+        should_clarify = _should_clarify(canonical, intent, context_text, memories)
+        logger.info("orchestrate | should_clarify=%s", should_clarify)
+        if should_clarify:
             clarifier = client.generate(
                 system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
                 user_prompt=f"User query: {raw_query}\nReturn only the question.",
             ).strip()
             final_answer = clarifier or "Could you clarify what you want me to do exactly?"
         else:
+            logger.info("orchestrate | calling LLM with system_len=%d, user_len=%d", len(system_prompt), len(user_prompt))
             final_answer = client.generate(system_prompt, user_prompt)
     except Exception as gen_err:
         logger.exception("orchestrate.generate failed")
