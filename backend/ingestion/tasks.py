@@ -16,9 +16,9 @@ from docs.models import DocChunk
 
 
 def _sha256(data: bytes) -> str:
-	sha = hashlib.sha256()
-	sha.update(data)
-	return sha.hexdigest()
+    sha = hashlib.sha256()
+    sha.update(data)
+    return sha.hexdigest()
 
 
 def _count_tokens(text: str) -> int:
@@ -82,44 +82,44 @@ def _summarize_chunk(client: OpenAIClient, text: str, target_tokens: int = 160) 
 
 
 def _ensure_store_ids(client: OpenAIClient, owner_id: Optional[str], scope: str) -> str:
-	if scope == Document.SCOPE_GLOBAL:
-		# Reuse existing binding if present to avoid creating multiple global stores
-		binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_GLOBAL, owner=None).first()
-		if binding:
-			vsid = binding.vector_store_id
-			# Mirror into settings for convenience
-			try:
-				settings.OPENAI_VECTORSTORE_GLOBAL_ID = vsid
-			except Exception:
-				pass
-			return vsid
-		else:
-			store_id = settings.OPENAI_VECTORSTORE_GLOBAL_ID
-			if not store_id:
-				store_id = client.ensure_vector_store(name="global_kb")
-			# persist binding for durability
-			VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_GLOBAL, owner=None, defaults={"vector_store_id": store_id})
-			# mirror into settings for this process
-			try:
-				settings.OPENAI_VECTORSTORE_GLOBAL_ID = store_id
-			except Exception:
-				pass
-			return store_id
-	else:
-		# Prefer existing binding if present
-		binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_PERSONAL, owner_id=owner_id).first()
-		if binding:
-			vsid = binding.vector_store_id
-		else:
-			name = f"artist_{owner_id}"
-			vsid = client.ensure_vector_store(name=name)
-			VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=owner_id, defaults={"vector_store_id": vsid})
-		# Mirror onto User for orchestrator compatibility
-		try:
-			User.objects.filter(id=owner_id).update(openai_vector_store_id=vsid)
-		except Exception:
-			pass
-		return vsid
+    if scope == Document.SCOPE_GLOBAL:
+        # Reuse existing binding if present to avoid creating multiple global stores
+        binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_GLOBAL, owner=None).first()
+        if binding:
+            vsid = binding.vector_store_id
+            # Mirror into settings for convenience
+            try:
+                settings.OPENAI_VECTORSTORE_GLOBAL_ID = vsid
+            except Exception:
+                pass
+            return vsid
+        else:
+            store_id = settings.OPENAI_VECTORSTORE_GLOBAL_ID
+            if not store_id:
+                store_id = client.ensure_vector_store(name="global_kb")
+            # persist binding for durability
+            VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_GLOBAL, owner=None, defaults={"vector_store_id": store_id})
+            # mirror into settings for this process
+            try:
+                settings.OPENAI_VECTORSTORE_GLOBAL_ID = store_id
+            except Exception:
+                pass
+            return store_id
+    else:
+        # Prefer existing binding if present
+        binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_PERSONAL, owner_id=owner_id).first()
+        if binding:
+            vsid = binding.vector_store_id
+        else:
+            name = f"artist_{owner_id}"
+            vsid = client.ensure_vector_store(name=name)
+            VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=owner_id, defaults={"vector_store_id": vsid})
+        # Mirror onto User for orchestrator compatibility
+        try:
+            User.objects.filter(id=owner_id).update(openai_vector_store_id=vsid)
+        except Exception:
+            pass
+        return vsid
 
 
 @shared_task

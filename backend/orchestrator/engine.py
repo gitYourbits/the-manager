@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 
 
 def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-	qs = MemoryEntry.objects.filter(artist_id=artist_id).order_by("-salience_score", "-created_at")[:limit]
-	return [{"id": str(m.id), "text": m.content, "salience": m.salience_score} for m in qs]
+    qs = MemoryEntry.objects.filter(artist_id=artist_id).order_by("-salience_score", "-created_at")[:limit]
+    return [{"id": str(m.id), "text": m.content, "salience": m.salience_score} for m in qs]
 
 
 def _should_clarify(query: str, intent: str, context_text: str, memories: List[Dict[str, Any]]) -> bool:
@@ -44,26 +44,26 @@ def _should_clarify(query: str, intent: str, context_text: str, memories: List[D
 
 
 def _ensure_personal_store_id(artist_id: str) -> str:
-	client = OpenAIClient()
-	# Prefer DB binding first to avoid creating empty stores
-	from docs.models import VectorStoreBinding, Document
-	binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_PERSONAL, owner_id=artist_id).first()
-	if binding:
-		vsid = binding.vector_store_id
-		# Mirror onto user if missing
-		User.objects.filter(id=artist_id, openai_vector_store_id="").update(openai_vector_store_id=vsid)
-		return vsid
-	try:
-		user = User.objects.get(id=artist_id)
-		if user.openai_vector_store_id:
-			return user.openai_vector_store_id
-	except User.DoesNotExist:
-		pass
-	# Create and persist in both places
-	vsid = client.ensure_vector_store(name=f"artist_{artist_id}")
-	VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=artist_id, defaults={"vector_store_id": vsid})
-	User.objects.filter(id=artist_id).update(openai_vector_store_id=vsid)
-	return vsid
+    client = OpenAIClient()
+    # Prefer DB binding first to avoid creating empty stores
+    from docs.models import VectorStoreBinding, Document
+    binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_PERSONAL, owner_id=artist_id).first()
+    if binding:
+        vsid = binding.vector_store_id
+        # Mirror onto user if missing
+        User.objects.filter(id=artist_id, openai_vector_store_id="").update(openai_vector_store_id=vsid)
+        return vsid
+    try:
+        user = User.objects.get(id=artist_id)
+        if user.openai_vector_store_id:
+            return user.openai_vector_store_id
+    except User.DoesNotExist:
+        pass
+    # Create and persist in both places
+    vsid = client.ensure_vector_store(name=f"artist_{artist_id}")
+    VectorStoreBinding.objects.update_or_create(scope=Document.SCOPE_PERSONAL, owner_id=artist_id, defaults={"vector_store_id": vsid})
+    User.objects.filter(id=artist_id).update(openai_vector_store_id=vsid)
+    return vsid
 
 
 def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
@@ -73,166 +73,166 @@ def _vector_store_ids_for_mode(artist_id: str, mode: str) -> List[str]:
 
 
 def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], agentic: bool = False, conversation_id: str | None = None) -> Dict[str, Any]:
-	t0 = time.time()
-	intent = classify_intent(raw_query)
-	canonical = rewrite_query(raw_query)
-	logger.info("orchestrate | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
+    t0 = time.time()
+    intent = classify_intent(raw_query)
+    canonical = rewrite_query(raw_query)
+    logger.info("orchestrate | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
 
-	client = OpenAIClient()
-	store_ids = []
-	memories = []
-	if getattr(settings, "MEMORY_ENABLED", True):
-		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
-	logger.info("orchestrate | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
-	# Log retrieved memory snippets to aid diagnosis (truncated)
-	try:
-		mem_snips = [ (m.get('text','') or '')[:300] for m in memories ]
-		logger.info("orchestrate | memory_snippets=%s", mem_snips)
-	except Exception:
-		pass
+    client = OpenAIClient()
+    store_ids = []
+    memories = []
+    if getattr(settings, "MEMORY_ENABLED", True):
+        memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
+    logger.info("orchestrate | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
+    # Log retrieved memory snippets to aid diagnosis (truncated)
+    try:
+        mem_snips = [ (m.get('text','') or '')[:300] for m in memories ]
+        logger.info("orchestrate | memory_snippets=%s", mem_snips)
+    except Exception:
+        pass
 
-	system_prompt = build_system_prompt(artist_name, persona)
+    system_prompt = build_system_prompt(artist_name, persona)
 
-	# Prepare memory block with full content when short, otherwise balanced tri-slice
-	def _slice_memory_text(text: str, budget: int) -> str:
-		if not text:
-			return ""
-		if budget <= 0:
-			return text
-		if len(text) <= budget:
-			return text
-		third = max(1, budget // 3)
-		start = text[:third]
-		mid_start = max(0, (len(text) // 2) - (third // 2))
-		middle = text[mid_start:mid_start + third]
-		end = text[-third:]
-		return f"{start} … {middle} … {end}"
+    # Prepare memory block with full content when short, otherwise balanced tri-slice
+    def _slice_memory_text(text: str, budget: int) -> str:
+        if not text:
+            return ""
+        if budget <= 0:
+            return text
+        if len(text) <= budget:
+            return text
+        third = max(1, budget // 3)
+        start = text[:third]
+        mid_start = max(0, (len(text) // 2) - (third // 2))
+        middle = text[mid_start:mid_start + third]
+        end = text[-third:]
+        return f"{start} … {middle} … {end}"
 
-	PROMPT_MEM_BUDGET = int(getattr(settings, "MEMORY_PROMPT_CHAR_BUDGET", 1500))
-	mem_block = ""
-	if memories:
-		mem_lines = [f"- {_slice_memory_text(m.get('text',''), PROMPT_MEM_BUDGET)}" for m in memories]
-		mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
-	user_prompt = (
-		f"Query: {canonical}\n\n"
-		f"Use the attached vector stores to find evidence. Cite sources at the end." + mem_block
-	)
+    PROMPT_MEM_BUDGET = int(getattr(settings, "MEMORY_PROMPT_CHAR_BUDGET", 1500))
+    mem_block = ""
+    if memories:
+        mem_lines = [f"- {_slice_memory_text(m.get('text',''), PROMPT_MEM_BUDGET)}" for m in memories]
+        mem_block = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
+    user_prompt = (
+        f"Query: {canonical}\n\n"
+        f"Use the attached vector stores to find evidence. Cite sources at the end." + mem_block
+    )
 
-	# Additional diagnostics: log prompt preview lengths and first 800 chars
-	try:
-		logger.info(
-			"orchestrate | prompt | system_len=%s user_len=%s user_preview=%s",
-			len(system_prompt or ""), len(user_prompt or ""), (user_prompt or "")[:800]
-		)
-	except Exception:
-		pass
+    # Additional diagnostics: log prompt preview lengths and first 800 chars
+    try:
+        logger.info(
+            "orchestrate | prompt | system_len=%s user_len=%s user_preview=%s",
+            len(system_prompt or ""), len(user_prompt or ""), (user_prompt or "")[:800]
+        )
+    except Exception:
+        pass
 
-	# Qdrant-based targeting and chunk selection
-	docs = target_documents(artist_id or None, canonical, top_n=3)
-	doc_ids = [d.get("document_id") for d in docs]
-	# For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
-	if intent == "rewrite_transform_document":
-		# Fetch all chunks for doc_ids in ordinal order from DB
-		from docs.models import DocChunk
-		all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
-		all_chunks = [
-			{
-				"document_id": str(ch.document_id),
-				"ordinal": int(ch.ordinal),
-				"section": ch.section,
-				"score": 1.0,
-				"chunk_text": ch.chunk_text,
-				"chunk_tokens": int(ch.chunk_tokens or 0),
-				"summary_text": ch.summary_text,
-				"summary_tokens": int(ch.summary_tokens or 0),
-			}
-			for ch in all_chunks_qs
-		]
-		chunks = all_chunks
-	else:
-		chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
-	# Budget management
-	budgets = allocate()
-	total_budget = budgets["total"]
-	evidence_budget = budgets["evidence"]
-	titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
-	context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
+    # Qdrant-based targeting and chunk selection
+    docs = target_documents(artist_id or None, canonical, top_n=3)
+    doc_ids = [d.get("document_id") for d in docs]
+    # For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
+    if intent == "rewrite_transform_document":
+        # Fetch all chunks for doc_ids in ordinal order from DB
+        from docs.models import DocChunk
+        all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
+        all_chunks = [
+            {
+                "document_id": str(ch.document_id),
+                "ordinal": int(ch.ordinal),
+                "section": ch.section,
+                "score": 1.0,
+                "chunk_text": ch.chunk_text,
+                "chunk_tokens": int(ch.chunk_tokens or 0),
+                "summary_text": ch.summary_text,
+                "summary_tokens": int(ch.summary_tokens or 0),
+            }
+            for ch in all_chunks_qs
+        ]
+        chunks = all_chunks
+    else:
+        chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
+    # Budget management
+    budgets = allocate()
+    total_budget = budgets["total"]
+    evidence_budget = budgets["evidence"]
+    titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
+    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
 
-	mem_text = ""
-	if memories:
-		# Fit memories under their sub-budget
-		mem_budget = budgets["memories"]
-		used_mem_tokens = 0
-		mem_lines = []
-		for m in memories:
-			t = (m.get("text") or "").strip()
-			if not t:
-				continue
-			from orchestrator.budget import count_tokens as _ct
-			need = _ct(t)
-			if used_mem_tokens + need > mem_budget:
-				break
-			mem_lines.append(f"- {t}")
-			used_mem_tokens += need
-		if mem_lines:
-			mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
+    mem_text = ""
+    if memories:
+        # Fit memories under their sub-budget
+        mem_budget = budgets["memories"]
+        used_mem_tokens = 0
+        mem_lines = []
+        for m in memories:
+            t = (m.get("text") or "").strip()
+            if not t:
+                continue
+            from orchestrator.budget import count_tokens as _ct
+            need = _ct(t)
+            if used_mem_tokens + need > mem_budget:
+                break
+            mem_lines.append(f"- {t}")
+            used_mem_tokens += need
+        if mem_lines:
+            mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 
-	user_prompt = (
-		f"Query: {canonical}\n\n"
-		f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
-		f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
-	)
+    user_prompt = (
+        f"Query: {canonical}\n\n"
+        f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
+        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
+    )
 
     # Clarifier path for vague/under-specified queries when evidence is empty
-	try:
-		if _should_clarify(canonical, intent, context_text, memories):
-			clarifier = client.generate(
-				system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
-				user_prompt=f"User query: {raw_query}\nReturn only the question.",
-			).strip()
-			final_answer = clarifier or "Could you clarify what you want me to do exactly?"
-		else:
-			final_answer = client.generate(system_prompt, user_prompt)
-	except Exception as gen_err:
-		logger.exception("orchestrate.generate failed")
-		final_answer = "I hit an internal error generating the response. Please try again in a moment."
+    try:
+        if _should_clarify(canonical, intent, context_text, memories):
+            clarifier = client.generate(
+                system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
+                user_prompt=f"User query: {raw_query}\nReturn only the question.",
+            ).strip()
+            final_answer = clarifier or "Could you clarify what you want me to do exactly?"
+        else:
+            final_answer = client.generate(system_prompt, user_prompt)
+    except Exception as gen_err:
+        logger.exception("orchestrate.generate failed")
+        final_answer = "I hit an internal error generating the response. Please try again in a moment."
     used_store_ids = []
 
-	# Agentic validation (opt-in)
-	agentic_score = None
-	agentic_pass = None
-	if settings.AGENTIC_ENABLED and agentic:
-		logger.info("orchestrate | agentic_enabled | starting self_grade")
-		score, reasons = self_grade(canonical, final_answer)
-		agentic_score = score
-		if score < float(getattr(settings, "AGENTIC_THRESHOLD", 75)):
-			logger.info("orchestrate | agentic_heal | score=%s threshold=%s", score, getattr(settings, "AGENTIC_THRESHOLD", 75))
-			final_answer = heal_answer(canonical, final_answer)
-			agentic_pass = False
-		else:
-			agentic_pass = True
-		logger.info("orchestrate | agentic_done | score=%s pass=%s", score, agentic_pass)
+    # Agentic validation (opt-in)
+    agentic_score = None
+    agentic_pass = None
+    if settings.AGENTIC_ENABLED and agentic:
+        logger.info("orchestrate | agentic_enabled | starting self_grade")
+        score, reasons = self_grade(canonical, final_answer)
+        agentic_score = score
+        if score < float(getattr(settings, "AGENTIC_THRESHOLD", 75)):
+            logger.info("orchestrate | agentic_heal | score=%s threshold=%s", score, getattr(settings, "AGENTIC_THRESHOLD", 75))
+            final_answer = heal_answer(canonical, final_answer)
+            agentic_pass = False
+        else:
+            agentic_pass = True
+        logger.info("orchestrate | agentic_done | score=%s pass=%s", score, agentic_pass)
 
-	latency_ms = int((time.time() - t0) * 1000)
+    latency_ms = int((time.time() - t0) * 1000)
 
-	# Follow-up generation removed: no suggestion is generated or persisted.
+    # Follow-up generation removed: no suggestion is generated or persisted.
 
-	try:
-		with transaction.atomic():
-			RetrievalLog.objects.create(
-				artist_id=artist_id,
-				query=raw_query,
-				intent=intent,
-				used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
-				used_memories={"items": memories},
-				response_summary=final_answer,
-				token_usage={},
-				latency_ms=latency_ms,
-				agentic_score=agentic_score,
-				agentic_pass=agentic_pass,
-			)
-	except Exception:
-		logger.exception("orchestrate | retrieval_log_create failed")
+    try:
+        with transaction.atomic():
+            RetrievalLog.objects.create(
+                artist_id=artist_id,
+                query=raw_query,
+                intent=intent,
+                used_chunks={"doc_ids": doc_ids, "used_chunks": used_chunks},
+                used_memories={"items": memories},
+                response_summary=final_answer,
+                token_usage={},
+                latency_ms=latency_ms,
+                agentic_score=agentic_score,
+                agentic_pass=agentic_pass,
+            )
+    except Exception:
+        logger.exception("orchestrate | retrieval_log_create failed")
     # Update episodic + blocks and short-term
     try:
         from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
@@ -241,9 +241,9 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         extract_blocks_and_persist(artist_id, conversation_id, final_answer)
     except Exception:
         pass
-	logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
+    logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
 
-	return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
+    return {"text": final_answer, "answer": final_answer, "intent": intent, "latency_ms": latency_ms, "usage": {}, "agentic_score": agentic_score, "agentic_pass": agentic_pass}
 
 
 def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], conversation_id: str | None = None):
@@ -256,7 +256,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     yield "__STATUS__:Understanding your request…"
     intent = classify_intent(raw_query)
     canonical = rewrite_query(raw_query)
-	logger.info("orchestrate_stream | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
+    logger.info("orchestrate_stream | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
 
     memories = []
     if getattr(settings, "MEMORY_ENABLED", True):
@@ -366,5 +366,4 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     except Exception:
         logger.exception("orchestrate_stream | post_persist failed")
     logger.info("orchestrate_stream | done | latency_ms=%s answer_chars=%s", latency_ms, len(text or ""))
-
 
