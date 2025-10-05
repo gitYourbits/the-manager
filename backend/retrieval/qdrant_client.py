@@ -100,6 +100,7 @@ class KBIndex:
     
     def _ensure_payload_indexes(self, collection_name: str) -> None:
         """Ensure payload indexes exist for filtering."""
+        import logging
         try:
             self.client.create_payload_index(
                 collection_name=collection_name,
