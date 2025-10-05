@@ -82,6 +82,8 @@ class KBIndex:
                     self.client.delete_collection(name)
                 else:
                     logging.info(f"Qdrant collection {name} already exists with correct dim={self.dim}")
+                    # Ensure payload indexes exist even for existing collections
+                    self._ensure_payload_indexes(name)
                     return  # Collection exists with correct dim
         except Exception as e:
             logging.info(f"Qdrant collection {name} doesn't exist yet: {e}. Creating...")
@@ -93,26 +95,30 @@ class KBIndex:
         )
         
         # Create payload indexes for filtering
+        self._ensure_payload_indexes(name)
+        logging.info(f"Qdrant collection {name} created successfully")
+    
+    def _ensure_payload_indexes(self, collection_name: str) -> None:
+        """Ensure payload indexes exist for filtering."""
         try:
             self.client.create_payload_index(
-                collection_name=name,
+                collection_name=collection_name,
                 field_name="scope",
                 field_schema="keyword"
             )
             self.client.create_payload_index(
-                collection_name=name,
+                collection_name=collection_name,
                 field_name="owner_id", 
                 field_schema="keyword"
             )
             self.client.create_payload_index(
-                collection_name=name,
+                collection_name=collection_name,
                 field_name="document_id",
                 field_schema="keyword"
             )
-            logging.info(f"Created payload indexes for collection {name}")
+            logging.info(f"Created payload indexes for collection {collection_name}")
         except Exception as e:
-            logging.warning(f"Failed to create payload indexes for {name}: {e}")
-        logging.info(f"Qdrant collection {name} created successfully")
+            logging.warning(f"Failed to create payload indexes for {collection_name}: {e}")
 
     # ---- upsert ----
     def upsert_description(
