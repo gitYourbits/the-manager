@@ -30,9 +30,25 @@ def _count_tokens(text: str) -> int:
         return max(1, len((text or "").split()))
 
 
+def _clean_text(text: str) -> str:
+    """Remove NUL bytes and other problematic characters for Postgres."""
+    if not text:
+        return ""
+    # Remove NUL bytes (0x00) - Postgres can't store them
+    cleaned = text.replace('\x00', '')
+    # Remove other control characters except newlines/tabs
+    cleaned = ''.join(char for char in cleaned if ord(char) >= 32 or char in '\n\r\t')
+    return cleaned
+
+
 def _chunk_text_tokens(text: str, target_tokens: int = 800, overlap_tokens: int = 100) -> list[str]:
     if not text:
         return []
+    # Clean text first
+    text = _clean_text(text)
+    if not text:
+        return []
+    
     try:
         import tiktoken  # type: ignore
         enc = tiktoken.encoding_for_model(getattr(settings, "GEN_MODEL", "gpt-4o"))
@@ -147,9 +163,10 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
         text_bytes = file_bytes
         if text_bytes:
             text = text_bytes.decode("utf-8", errors="ignore")
+            text = _clean_text(text)  # Remove NUL bytes and control chars
         else:
             # Accept optional text in metadata for non-file uploads
-            text = (metadata or {}).get("text", "")
+            text = _clean_text((metadata or {}).get("text", ""))
 
         # Doc description from first slice of text (or filename fallback)
         text_for_desc = text[:1200] or (metadata or {}).get("text_preview") or (filename or "document")
@@ -214,8 +231,9 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
         text_bytes = file_bytes
         if text_bytes:
             text = text_bytes.decode("utf-8", errors="ignore")
+            text = _clean_text(text)  # Remove NUL bytes and control chars
         else:
-            text = (metadata or {}).get("text", "")
+            text = _clean_text((metadata or {}).get("text", ""))
         text_for_desc = text[:1200] or (metadata or {}).get("text_preview") or (filename or "document")
         desc = f"{doc.title} — {text_for_desc}"
         doc.description = desc
