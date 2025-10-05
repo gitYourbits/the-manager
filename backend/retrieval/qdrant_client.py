@@ -61,12 +61,27 @@ class KBIndex:
             self._ensure_collection(name)
 
     def _ensure_collection(self, name: str) -> None:
+        """Ensure collection exists with correct vector dimension.
+        
+        If collection exists but has wrong dimension, recreate it.
+        """
         try:
-            exists = self.client.get_collection(name)
-            if exists is not None:
-                return
+            existing = self.client.get_collection(name)
+            if existing:
+                # Check if dimensions match
+                existing_dim = existing.config.params.vectors.size
+                if existing_dim != self.dim:
+                    import logging
+                    logging.warning(
+                        f"Qdrant collection {name} has wrong dimension "
+                        f"(existing={existing_dim}, expected={self.dim}). Recreating..."
+                    )
+                    self.client.delete_collection(name)
+                else:
+                    return  # Collection exists with correct dim
         except Exception:
             pass
+        
         self.client.recreate_collection(
             collection_name=name,
             vectors_config=VectorParams(size=self.dim, distance=Distance.COSINE),
