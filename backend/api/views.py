@@ -228,7 +228,7 @@ def run_query_stream(request):
 		resp['X-Accel-Buffering'] = 'no'
 		resp['Connection'] = 'keep-alive'
 		return resp
-		except Exception:
+	except Exception:
 			# fallback to non-streaming
 			from orchestrator.engine import orchestrate_answer
 			try:
