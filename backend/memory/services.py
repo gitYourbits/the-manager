@@ -231,10 +231,11 @@ def persist_block(artist_id: str, content: str, conversation_id: str | None = No
     return mem
 
 
-def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_limit: int = 1, current_conversation_id: str | None = None) -> Dict[str, Any]:
-	"""Return top BLOCK memories and episodic summaries relevant to the query.
+def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_limit: int = 1, current_conversation_id: str | None = None, include_short_term: int = 3) -> Dict[str, Any]:
+	"""Return top BLOCK memories, SHORT_TERM memories, and episodic summaries relevant to the query.
 
 	- Select top-k BLOCK by similarity × salience
+	- Include recent SHORT_TERM memories (most recent N)
 	- Include top episodic summary overall; optionally include a cross-chat episodic
 	"""
 	client = OpenAIClient()
@@ -245,9 +246,10 @@ def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_li
 		logger.exception("memory.get_memory_pack embed failed; returning empty pack")
 		qvec = []
 	if not qvec:
-		return {"blocks": [], "episodics": []}
+		return {"blocks": [], "short_terms": [], "episodics": []}
 	cands = MemoryEntry.objects.filter(artist_id=artist_id).only("id","type","content","embedding_vector","salience_score","metadata","conversation_id").order_by("-created_at")[:300]
 	blocks: list[tuple[float, MemoryEntry]] = []
+	short_terms: list[tuple[float, MemoryEntry]] = []
 	episodics: list[tuple[float, MemoryEntry]] = []
 	for m in cands:
 		vec = m.embedding_vector or compute_embedding_for_memory(m)
@@ -255,13 +257,21 @@ def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_li
 		score = 0.7 * sim + 0.3 * (m.salience_score or 0.0)
 		if m.type == MemoryType.BLOCK:
 			blocks.append((score, m))
+		elif m.type == MemoryType.SHORT_TERM:
+			short_terms.append((score, m))
 		elif m.type == MemoryType.EPISODIC:
 			episodics.append((score, m))
 	blocks.sort(key=lambda x: x[0], reverse=True)
+	short_terms.sort(key=lambda x: x[0], reverse=True)
 	episodics.sort(key=lambda x: x[0], reverse=True)
 	top_blocks_list = [
 		{"id": str(m.id), "text": m.content, "score": s}
 		for s, m in blocks[:top_blocks]
+	]
+	# Include top SHORT_TERM memories (most recent, highest relevance)
+	top_short_terms_list = [
+		{"id": str(m.id), "text": m.content, "score": s}
+		for s, m in short_terms[:include_short_term]
 	]
 	ep_pack: list[Dict[str, Any]] = []
 	# Always try to include current conversation episodic first, if present
@@ -279,7 +289,7 @@ def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_li
 		added += 1
 		if added >= max(1, int(cross_ep_limit)):
 			break
-	return {"blocks": top_blocks_list, "episodics": ep_pack}
+	return {"blocks": top_blocks_list, "short_terms": top_short_terms_list, "episodics": ep_pack}
 
 
 def update_episodic_for_conversation(artist_id: str, conversation_id: str, new_query: str, evidence_texts: list[str], answer_text: str) -> MemoryEntry:
@@ -296,13 +306,18 @@ def update_episodic_for_conversation(artist_id: str, conversation_id: str, new_q
     client = OpenAIClient()
     joined_evidence = "\n- ".join((e or "")[:800] for e in (evidence_texts or [])[:5])
     prompt = (
-        "You maintain a rolling episodic summary of a conversation."
-        " Produce 2-4 sentences emphasizing RECENT decisions/events while retaining essential long-term context.\n\n"
+        "You maintain a rolling episodic summary of a conversation between a user and their AI assistant."
+        " Produce 4-6 sentences that blend:\n"
+        "1. Key document insights (contracts, plans, etc.)\n"
+        "2. User requests and actions (e.g., 'User asked to rewrite contract', 'User requested analysis')\n"
+        "3. System actions and deliverables (e.g., 'Provided full rewrite', 'Summarized terms')\n"
+        "4. Important facts or decisions mentioned\n"
+        "Emphasize RECENT events strongly while retaining essential long-term context.\n\n"
         f"Previous summary (may be empty):\n{base}\n\n"
-        f"New turn:\nQ: {new_query}\n\nEvidence used:\n- {joined_evidence}\n\nA: {answer_text}\n\n"
-        "Return only the updated summary."
+        f"New turn:\nUser Query: {new_query}\n\nEvidence used:\n- {joined_evidence}\n\nAssistant Answer: {answer_text[:1000]}\n\n"
+        "Return only the updated summary (4-6 sentences, recent turns weighted heavily)."
     )
-    new_summary = client.generate(system_prompt="Concise, faithful, recency-weighted summarizer.", user_prompt=prompt).strip()
+    new_summary = client.generate(system_prompt="Detailed, conversational, recency-weighted episodic summarizer.", user_prompt=prompt).strip()
     with transaction.atomic():
         if prev:
             prev.content = new_summary
@@ -328,20 +343,24 @@ def update_episodic_for_conversation(artist_id: str, conversation_id: str, new_q
     return mem
 
 
-def extract_blocks_and_persist(artist_id: str, conversation_id: str | None, answer_text: str, max_blocks: int = 3) -> list[MemoryEntry]:
-    """Extract significant decisions/actions from an answer and persist BLOCK memories.
+def extract_blocks_and_persist(artist_id: str, conversation_id: str | None, query_text: str, answer_text: str, max_blocks: int = 3) -> list[MemoryEntry]:
+    """Extract significant user requests, decisions, and actions from a Q&A turn and persist BLOCK memories.
 
-    Uses the LLM to compress into <= max_blocks bullet points, one line each.
+    Uses the LLM to extract key events from BOTH user query and assistant answer.
     """
-    if not answer_text:
+    if not answer_text and not query_text:
         return []
     client = OpenAIClient()
     prompt = (
-        "From the assistant answer, extract up to " + str(max_blocks) + " significant decisions, constraints, or next steps as one-line bullets."
-        " Be specific and actionable. If none, return an empty list."
-        "\n\nAnswer:\n" + (answer_text or "")
+        "Extract up to " + str(max_blocks) + " significant events from this conversation turn. Include:\n"
+        "- User requests/actions (e.g., 'User asked to rewrite contract', 'User requested royalty increase to 15%')\n"
+        "- System actions (e.g., 'Provided full contract rewrite', 'Summarized key terms')\n"
+        "- Decisions or key facts mentioned\n"
+        "Be specific and actionable. One-line bullets. If none, return empty.\n\n"
+        f"User Query:\n{query_text or 'N/A'}\n\n"
+        f"Assistant Answer:\n{(answer_text or '')[:1500]}"
     )
-    text = client.generate(system_prompt="Extract concise decision bullets only.", user_prompt=prompt)
+    text = client.generate(system_prompt="Extract concise event bullets covering both user requests and system actions.", user_prompt=prompt)
     bullets = [b.strip("- ") for b in (text or "").splitlines() if b.strip()]
     out: list[MemoryEntry] = []
     for b in bullets[:max_blocks]:

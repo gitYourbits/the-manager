@@ -269,7 +269,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
         update_episodic_for_conversation(artist_id, conversation_id, raw_query, [c.get("chunk_text", "") for c in used_chunks][:5], final_answer)
         persist_short_term_and_rollup(artist_id, raw_query, final_answer)
-        extract_blocks_and_persist(artist_id, conversation_id, final_answer)
+        extract_blocks_and_persist(artist_id, conversation_id, raw_query, final_answer)
     except Exception:
         pass
     logger.info("orchestrate | done | latency_ms=%s used_store_ids=%s answer_chars=%s", latency_ms, used_store_ids or store_ids, len(final_answer or ""))
@@ -293,8 +293,8 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     if getattr(settings, "MEMORY_ENABLED", True):
         # Status: fetching memories
         yield "__STATUS__:Retrieving relevant memories…"
-        pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1, current_conversation_id=conversation_id)
-        memories = (pack.get("blocks") or []) + (pack.get("episodics") or [])
+        pack = get_memory_pack(artist_id, canonical, top_blocks=5, cross_ep_limit=1, current_conversation_id=conversation_id, include_short_term=3)
+        memories = (pack.get("blocks") or []) + (pack.get("short_terms") or []) + (pack.get("episodics") or [])
 
     system_prompt = build_system_prompt(artist_name, persona)
 
@@ -393,7 +393,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
         from memory.services import update_episodic_for_conversation, extract_blocks_and_persist, persist_short_term_and_rollup
         update_episodic_for_conversation(artist_id, conversation_id, raw_query, [c.get("chunk_text", "") for c in used_chunks][:5], text)
         persist_short_term_and_rollup(artist_id, raw_query, text)
-        extract_blocks_and_persist(artist_id, conversation_id, text)
+        extract_blocks_and_persist(artist_id, conversation_id, raw_query, text)
     except Exception:
         logger.exception("orchestrate_stream | post_persist failed")
     logger.info("orchestrate_stream | done | latency_ms=%s answer_chars=%s", latency_ms, len(text or ""))
