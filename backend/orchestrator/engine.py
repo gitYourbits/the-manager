@@ -83,16 +83,6 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 	memories = []
 	if getattr(settings, "MEMORY_ENABLED", True):
 		memories = get_relevant_memories_service(artist_id, canonical, top_m=3)
-		# Strengthen inclusion of most recent follow-up memory to help short acknowledgements
-		try:
-			recent = get_relevant_memories_service(artist_id, canonical + " follow-up", top_m=1)
-			for m in recent:
-				md = m.get('metadata') or {}
-				if md.get('follow_up'):
-					memories = [m] + memories
-					break
-		except Exception:
-			pass
 	logger.info("orchestrate | stores_resolved=%s memories=%s", store_ids, [m.get("id") for m in memories])
 	# Log retrieved memory snippets to aid diagnosis (truncated)
 	try:
@@ -221,18 +211,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 
 	latency_ms = int((time.time() - t0) * 1000)
 
-	# Always append a suggestive follow-up question and persist it as memory (do not label explicitly)
-	try:
-		follow_up = OpenAIClient().generate(
-			system_prompt,
-			"Generate ONE short, specific follow-up question that meaningfully advances the user's goal based on the above answer."
-		).strip()
-		if follow_up:
-			final_answer = (final_answer or "").rstrip() + "\n\nIf you welcome suggestions:\n" + follow_up
-			from memory.services import persist_follow_up as _persist_fup
-			_persist_fup(artist_id, follow_up)
-	except Exception:
-		pass
+    # Follow-up generation removed: no suggestion is generated or persisted.
 
     with transaction.atomic():
         RetrievalLog.objects.create(

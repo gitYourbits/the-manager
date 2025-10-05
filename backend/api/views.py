@@ -138,11 +138,10 @@ def run_query(request):
 	artist_id = str(user.id) if is_auth else ""
 	artist_name = (user.username or user.email) if is_auth else "Artist"
 	q = request.data.get("query", "")
-	mode = request.data.get("mode", "blended")
 	agentic = bool(request.data.get("agentic", False))
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
 	from orchestrator.engine import orchestrate_answer
-	result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic, conversation_id=request.data.get("conversation_id"))
+	result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic, conversation_id=request.data.get("conversation_id"))
 	# Persist to conversation if provided
 	conv_id = request.data.get("conversation_id")
 	if is_auth and conv_id:
@@ -174,7 +173,6 @@ def run_query_stream(request):
 	artist_id = str(user.id) if is_auth else ""
 	artist_name = (user.username or user.email) if is_auth else "Artist"
 	q = request.data.get("query", "")
-	mode = request.data.get("mode", "blended")
 	agentic = bool(request.data.get("agentic", False))
 	conv_id_param = request.data.get("conversation_id")
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
@@ -187,7 +185,7 @@ def run_query_stream(request):
 				# Initial status hint
 				yield "event: status\n"
 				yield "data: Understanding your request…\n\n"
-				for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, mode=mode, conversation_id=conv_id_param):
+				for chunk in orchestrate_answer_stream(artist_id, artist_name, q, p, conversation_id=conv_id_param):
 					text = str(chunk)
 					# Interpret status sentinels
 					if text.startswith("__STATUS__:"):
@@ -223,7 +221,7 @@ def run_query_stream(request):
 	except Exception:
 		# fallback to non-streaming
 		from orchestrator.engine import orchestrate_answer
-		result = orchestrate_answer(artist_id, artist_name, q, p, mode=mode, agentic=agentic)
+		result = orchestrate_answer(artist_id, artist_name, q, p, agentic=agentic)
 		return JsonResponse(result)
 
 
