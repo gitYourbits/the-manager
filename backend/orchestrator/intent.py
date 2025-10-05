@@ -24,18 +24,23 @@ def classify_intent(text: str) -> str:
                         "rewrite_transform_document",
                         "unknown"
                     ]
+                },
+                "needs_full_document": {
+                    "type": "boolean",
+                    "description": "True if the query requires complete document context (rewrite, summarize entire doc, analyze full structure)"
                 }
             },
-            "required": ["intent"],
+            "required": ["intent", "needs_full_document"],
             "additionalProperties": False,
         },
         "strict": True,
     }
     out = client.generate(
         system_prompt=(
-            "Classify the user query's primary intent."
-            " Use 'rewrite_transform_document' only when the user wants to rewrite, transform,"
-            " restructure, or refactor an existing document as a whole (not just answer about it)."
+            "Classify the user query's primary intent and determine if it needs full document context."
+            " Use 'rewrite_transform_document' for: rewrite, transform, restructure, refactor entire documents."
+            " Set 'needs_full_document' to true for: rewrite queries, full document summaries, complete document analysis,"
+            " structural changes, or when the user asks to 'rewrite this document' or similar."
             " Return only JSON."
         ),
         user_prompt=f"Query: {text}",
@@ -43,7 +48,10 @@ def classify_intent(text: str) -> str:
     )
     try:
         import json
-        return (json.loads(out).get("intent") or "unknown").lower()
+        result = json.loads(out)
+        intent = (result.get("intent") or "unknown").lower()
+        needs_full_doc = result.get("needs_full_document", False)
+        return intent, needs_full_doc
     except Exception:
-        return "unknown"
+        return "unknown", False
 

@@ -90,9 +90,9 @@ def _ensure_personal_store_id(artist_id: str) -> str:
 
 def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona: Dict[str, Any], agentic: bool = False, conversation_id: str | None = None) -> Dict[str, Any]:
     t0 = time.time()
-    intent = classify_intent(raw_query)
+    intent, needs_full_document = classify_intent(raw_query)
     canonical = rewrite_query(raw_query)
-    logger.info("orchestrate | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
+    logger.info("orchestrate | artist_id=%s intent=%s needs_full_doc=%s raw=%s canonical=%s", artist_id, intent, needs_full_document, raw_query, canonical)
 
     client = OpenAIClient()
     store_ids = []
@@ -146,8 +146,8 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     # Qdrant-based targeting and chunk selection
     docs = target_documents(artist_id or None, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
-    # For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
-    if intent == "rewrite_transform_document":
+    # For rewrite intent or when full document context is needed, prefer ordered full-chunk materialization
+    if intent == "rewrite_transform_document" or needs_full_document:
         # Fetch all chunks for doc_ids in ordinal order from DB
         from docs.models import DocChunk
         all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
@@ -172,7 +172,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     total_budget = budgets["total"]
     evidence_budget = budgets["evidence"]
     titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
-    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
+    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget, needs_full_document)
 
     mem_text = ""
     if memories:
@@ -270,9 +270,9 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     start_time = time.time()
     # Status: understanding
     yield "__STATUS__:Understanding your request…"
-    intent = classify_intent(raw_query)
+    intent, needs_full_document = classify_intent(raw_query)
     canonical = rewrite_query(raw_query)
-    logger.info("orchestrate_stream | artist_id=%s intent=%s raw=%s canonical=%s", artist_id, intent, raw_query, canonical)
+    logger.info("orchestrate_stream | artist_id=%s intent=%s needs_full_doc=%s raw=%s canonical=%s", artist_id, intent, needs_full_document, raw_query, canonical)
 
     memories = []
     if getattr(settings, "MEMORY_ENABLED", True):
@@ -287,7 +287,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     yield "__STATUS__:Retrieving documents…"
     docs = target_documents(artist_id or None, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
-    if intent == "rewrite_transform_document":
+    if intent == "rewrite_transform_document" or needs_full_document:
         from docs.models import DocChunk
         all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
         chunks = [
@@ -310,7 +310,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     total_budget = budgets["total"]
     evidence_budget = budgets["evidence"]
     titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)}
-    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
+    context_text, used_chunks = materialize_context(chunks, titles, evidence_budget, needs_full_document)
 
     mem_text = ""
     if memories:

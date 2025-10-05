@@ -91,6 +91,27 @@ class KBIndex:
             collection_name=name,
             vectors_config=VectorParams(size=self.dim, distance=Distance.COSINE),
         )
+        
+        # Create payload indexes for filtering
+        try:
+            self.client.create_payload_index(
+                collection_name=name,
+                field_name="scope",
+                field_schema="keyword"
+            )
+            self.client.create_payload_index(
+                collection_name=name,
+                field_name="owner_id", 
+                field_schema="keyword"
+            )
+            self.client.create_payload_index(
+                collection_name=name,
+                field_name="document_id",
+                field_schema="keyword"
+            )
+            logging.info(f"Created payload indexes for collection {name}")
+        except Exception as e:
+            logging.warning(f"Failed to create payload indexes for {name}: {e}")
         logging.info(f"Qdrant collection {name} created successfully")
 
     # ---- upsert ----

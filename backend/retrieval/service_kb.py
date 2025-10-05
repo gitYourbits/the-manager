@@ -105,14 +105,72 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
     return out
 
 
-def materialize_context(chunks: List[Dict[str, Any]], doc_titles: Dict[str, str], budget_tokens: int) -> Tuple[str, List[Dict[str, Any]]]:
+def materialize_context(chunks: List[Dict[str, Any]], doc_titles: Dict[str, str], budget_tokens: int, needs_full_document: bool = False) -> Tuple[str, List[Dict[str, Any]]]:
     """Choose between full chunks and summaries under a token budget.
+
+    Args:
+        chunks: List of chunk metadata
+        doc_titles: Document ID to title mapping
+        budget_tokens: Token budget for context
+        needs_full_document: If True, prioritize completeness over budget for rewrite queries
 
     Returns (context_text, used_chunks_metadata).
     """
     used: List[Dict[str, Any]] = []
     remaining = max(0, int(budget_tokens))
     lines: List[str] = []
+    
+    # For rewrite queries, use a more aggressive budget strategy
+    if needs_full_document:
+        # Calculate total tokens needed for all chunks
+        total_tokens = sum(item.get("chunk_tokens", 0) for item in chunks)
+        
+        # If total fits within 1.5x budget, use all full chunks
+        if total_tokens <= budget_tokens * 1.5:
+            for item in chunks:
+                doc_id = item["document_id"]
+                title = doc_titles.get(doc_id, "")
+                text = item.get("chunk_text", "")
+                if text:
+                    lines.append(f"[Doc: {title}] {text}")
+                    meta = dict(item)
+                    meta["used_summary"] = False
+                    used.append(meta)
+            return ("\n\n".join(lines), used)
+        
+        # Otherwise, use summaries but try to include all chunks
+        for item in chunks:
+            doc_id = item["document_id"]
+            title = doc_titles.get(doc_id, "")
+            
+            # Try full chunk first
+            need = item.get("chunk_tokens", 0)
+            text = item.get("chunk_text", "")
+            used_summary = False
+            
+            # If full chunk doesn't fit, use summary
+            if need > remaining and item.get("summary_text"):
+                need = item.get("summary_tokens", 0)
+                text = item.get("summary_text", "")
+                used_summary = True
+            
+            # Skip only if neither fits
+            if need <= 0 or need > remaining:
+                continue
+                
+            lines.append(f"[Doc: {title}] {text}")
+            remaining -= int(need)
+            meta = dict(item)
+            meta["used_summary"] = used_summary
+            used.append(meta)
+            
+            # For rewrite queries, be more lenient with budget
+            if remaining <= 0 and len(used) < len(chunks) * 0.8:  # If we've used less than 80% of chunks
+                remaining = budget_tokens * 0.2  # Allow 20% more budget
+                
+        return ("\n\n".join(lines), used)
+    
+    # Standard behavior for non-rewrite queries
     for item in chunks:
         doc_id = item["document_id"]
         title = doc_titles.get(doc_id, "")

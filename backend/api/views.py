@@ -282,7 +282,7 @@ def diag_list_store_files(request: HttpRequest):
 	return JsonResponse({
 		"total": len(result),
 		"documents": result,
-		"qdrant_url": kb.client.url,
+		"qdrant_url": getattr(kb.client, '_url', 'unknown'),
 		"collections": {
 			"descriptions": kb.c_descriptions,
 			"chunks": kb.c_chunks,
