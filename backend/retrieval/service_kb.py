@@ -53,9 +53,9 @@ def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 3, 
     threshold = min_score
     if threshold is None:
         try:
-            threshold = float(getattr(settings, "RETRIEVAL_MIN_DOC_SCORE", 0.15))
+            threshold = float(getattr(settings, "RETRIEVAL_MIN_DOC_SCORE", 0.05))
         except Exception:
-            threshold = 0.15
+            threshold = 0.05
     return [r for r in results if float(r.get("score", 0.0)) >= float(threshold or 0.0)]
 
 
@@ -97,9 +97,9 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
     threshold = min_score
     if threshold is None:
         try:
-            threshold = float(getattr(settings, "RETRIEVAL_MIN_CHUNK_SCORE", 0.2))
+            threshold = float(getattr(settings, "RETRIEVAL_MIN_CHUNK_SCORE", 0.1))
         except Exception:
-            threshold = 0.2
+            threshold = 0.1
     out = [o for o in out if float(o.get("score", 0.0)) >= float(threshold or 0.0)]
     # already sorted by score desc, keep as-is
     return out
