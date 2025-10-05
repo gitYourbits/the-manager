@@ -68,7 +68,7 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
     Returns chunk metadata with scores and attaches local DB info for section/ordinal.
     """
     import logging
-    logging.info(f"select_chunks_for_docs | query='{query_text[:50]}...', doc_ids={document_ids}, top_k={top_k}")
+    logging.info(f"select_chunks_for_docs | query='{query_text[:50]}...', doc_ids={document_ids[:3]}, top_k={top_k}")
     
     if not document_ids:
         logging.warning("select_chunks_for_docs | no document_ids provided")
@@ -80,6 +80,7 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
         logging.warning("select_chunks_for_docs | embedding failed")
         return []
     
+    logging.info(f"select_chunks_for_docs | calling search_chunks with {len(document_ids)} doc_ids, limit={top_k}")
     res = kb.search_chunks(document_ids=list(document_ids), vector=qvec, limit=top_k)
     logging.info(f"select_chunks_for_docs | found {len(res)} chunks from Qdrant")
     
