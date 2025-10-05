@@ -89,7 +89,7 @@ class KBIndex:
             logging.info(f"Qdrant collection {name} doesn't exist yet: {e}. Creating...")
         
         logging.info(f"Creating Qdrant collection {name} with dim={self.dim}")
-        self.client.recreate_collection(
+        self.client.create_collection(
             collection_name=name,
             vectors_config=VectorParams(size=self.dim, distance=Distance.COSINE),
         )
