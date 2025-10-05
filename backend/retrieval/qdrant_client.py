@@ -238,6 +238,9 @@ class KBIndex:
         else:
             flt = None
         
+        import logging
+        logging.info(f"search_descriptions | collection={self.c_descriptions}, limit={limit}, filter={flt}")
+        
         try:
             res = self.client.search(
                 collection_name=self.c_descriptions,
@@ -245,9 +248,9 @@ class KBIndex:
                 limit=limit,
                 query_filter=flt,
             )
+            logging.info(f"search_descriptions | returned {len(res)} results")
         except Exception as e:
             # Collection may not exist yet or Qdrant not ready; treat as no results
-            import logging
             logging.warning(f"search_descriptions failed: {e}. Returning empty results. Collection: {self.c_descriptions}")
             return []
         
