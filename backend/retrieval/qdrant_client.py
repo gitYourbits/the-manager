@@ -194,10 +194,12 @@ class KBIndex:
             should.append(FieldCondition(key="owner_id", match=MatchValue(value="")))
         
         # Construct filter
+        # Note: Qdrant's Filter doesn't support min_should_match in all versions
+        # When using 'should', at least one must match by default
         if should and must:
-            flt = Filter(must=must, should=should, min_should_match=1)
+            flt = Filter(must=must, should=should)
         elif should:
-            flt = Filter(should=should, min_should_match=1)
+            flt = Filter(should=should)
         elif must:
             flt = Filter(must=must)
         else:

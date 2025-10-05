@@ -34,6 +34,13 @@ def _embed_query(text: str) -> List[float]:
 def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 3, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
     """Return top document candidates via description similarity (personal + global when artist_id present)."""
     kb = KBIndex()
+    # Ensure collections exist (idempotent, checks before creating)
+    try:
+        kb.ensure_collections()
+    except Exception as e:
+        import logging
+        logging.warning(f"target_documents | ensure_collections failed: {e}")
+    
     qvec = _embed_query(query_text)
     if not qvec:
         return []

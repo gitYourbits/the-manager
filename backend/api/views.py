@@ -242,35 +242,50 @@ def run_query_stream(request):
 @api_view(["GET"]) 
 @permission_classes([IsAuthenticated])
 def diag_list_store_files(request: HttpRequest):
-	"""Diagnostics: List files for a given vector store ID. 
-	- Admins: can inspect any store via ?store_id=...
-	- Users: if no store_id provided, defaults to their personal store. If provided, must match their personal or global store.
+	"""Diagnostics: List documents in Qdrant vector DB.
+	
+	Returns documents for the current user (personal + global).
+	Admins can see all documents.
 	"""
-	client = OpenAIClient()
-	store_id = request.GET.get("store_id", "").strip()
-	user_store_id = getattr(request.user, "openai_vector_store_id", "")
-	allowed_ids = set()
-	# Add personal
-	if user_store_id:
-		allowed_ids.add(user_store_id)
-	# Add global if exists
-	from docs.models import VectorStoreBinding
-	global_binding = VectorStoreBinding.objects.filter(scope=Document.SCOPE_GLOBAL, owner=None).first()
-	if global_binding:
-		allowed_ids.add(global_binding.vector_store_id)
-	# Resolve target id
-	if request.user.is_staff and store_id:
-		target = store_id
-	elif store_id:
-		if store_id not in allowed_ids:
-			return JsonResponse({"error": "forbidden"}, status=403)
-		target = store_id
+	from retrieval.qdrant_client import KBIndex
+	from docs.models import DocChunk
+	
+	kb = KBIndex()
+	try:
+		# Ensure collections exist
+		kb.ensure_collections()
+	except Exception as e:
+		return JsonResponse({"error": f"Failed to connect to Qdrant: {e}"}, status=500)
+	
+	# Get documents from Postgres
+	if request.user.is_staff:
+		docs = Document.objects.all()
 	else:
-		target = user_store_id or (global_binding.vector_store_id if global_binding else "")
-	if not target:
-		return JsonResponse({"files": [], "vector_store_id": target})
-	files = client.list_vector_store_files(target, limit=100)
-	# Filter out entries whose underlying file no longer exists (404 from files.retrieve)
-	filtered = [f for f in files if client.file_exists(f.get("id"))]
-	return JsonResponse({"vector_store_id": target, "files": filtered})
+		docs = Document.objects.filter(
+			Q(owner=request.user, scope=Document.SCOPE_PERSONAL) | 
+			Q(scope=Document.SCOPE_GLOBAL)
+		)
+	
+	result = []
+	for doc in docs.order_by("-created_at")[:50]:  # Limit to 50 most recent
+		chunk_count = DocChunk.objects.filter(document=doc).count()
+		result.append({
+			"id": str(doc.id),
+			"title": doc.title,
+			"scope": doc.scope,
+			"status": doc.status,
+			"owner_id": str(doc.owner_id) if doc.owner_id else None,
+			"chunk_count": chunk_count,
+			"created_at": doc.created_at.isoformat(),
+		})
+	
+	return JsonResponse({
+		"total": len(result),
+		"documents": result,
+		"qdrant_url": kb.client.url,
+		"collections": {
+			"descriptions": kb.c_descriptions,
+			"chunks": kb.c_chunks,
+		}
+	})
 
