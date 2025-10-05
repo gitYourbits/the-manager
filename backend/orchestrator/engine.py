@@ -143,6 +143,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     except Exception:
         pass
 
+    logger.info("orchestrate | reached target_documents section")
     # Qdrant-based targeting and chunk selection
     logger.info("orchestrate | calling target_documents with artist_id=%s, canonical=%s", artist_id, canonical)
     try:
