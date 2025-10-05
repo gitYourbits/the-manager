@@ -128,7 +128,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
 		pass
 
 	# Qdrant-based targeting and chunk selection
-	    docs = target_documents(artist_id or None, canonical, top_n=3)
+    docs = target_documents(artist_id or None, canonical, top_n=3)
     doc_ids = [d.get("document_id") for d in docs]
     # For rewrite intent, prefer ordered full-chunk materialization (fallback to summaries under budget)
     if intent == "rewrite_transform_document":
@@ -155,7 +155,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     budgets = allocate()
     total_budget = budgets["total"]
     evidence_budget = budgets["evidence"]
-    titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)}
+    titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
     context_text, used_chunks = materialize_context(chunks, titles, evidence_budget)
 
     mem_text = ""
@@ -184,14 +184,18 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     )
 
     # Clarifier path for vague/under-specified queries when evidence is empty
-    if _should_clarify(canonical, intent, context_text, memories):
-        clarifier = client.generate(
-            system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
-            user_prompt=f"User query: {raw_query}\nReturn only the question.",
-        ).strip()
-        final_answer = clarifier or "Could you clarify what you want me to do exactly?"
-    else:
-        final_answer = client.generate(system_prompt, user_prompt)
+    try:
+        if _should_clarify(canonical, intent, context_text, memories):
+            clarifier = client.generate(
+                system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
+                user_prompt=f"User query: {raw_query}\nReturn only the question.",
+            ).strip()
+            final_answer = clarifier or "Could you clarify what you want me to do exactly?"
+        else:
+            final_answer = client.generate(system_prompt, user_prompt)
+    except Exception as gen_err:
+        logger.exception("orchestrate.generate failed")
+        final_answer = "I hit an internal error generating the response. Please try again in a moment."
     used_store_ids = []
 
 	# Agentic validation (opt-in)
@@ -319,11 +323,14 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     # Clarifier for streaming as well
     yield "__STATUS__:Generating answer…"
     if _should_clarify(canonical, intent, context_text, memories):
-        text = OpenAIClient().generate(
-            system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
-            user_prompt=f"User query: {raw_query}\nReturn only the question.",
-        ).strip()
-        text = text or "Could you clarify what you want me to do exactly?"
+        try:
+            text = OpenAIClient().generate(
+                system_prompt="Ask ONE short clarifying question that would let you answer precisely.",
+                user_prompt=f"User query: {raw_query}\nReturn only the question.",
+            ).strip()
+            text = text or "Could you clarify what you want me to do exactly?"
+        except Exception:
+            text = "Could you clarify what you want me to do exactly?"
         # Stream just the clarifier question
         chunk_size = 500
         for i in range(0, len(text), chunk_size):

@@ -120,7 +120,11 @@ class KBIndex:
         else:
             if 'flt' not in locals():
                 flt = Filter(must=must)
-        res = self.client.search(collection_name=self.c_descriptions, query_vector=list(vector), limit=limit, query_filter=flt)
+        try:
+            res = self.client.search(collection_name=self.c_descriptions, query_vector=list(vector), limit=limit, query_filter=flt)
+        except Exception:
+            # Collection may not exist yet or Qdrant not ready; treat as no results
+            return []
         out: List[Dict[str, Any]] = []
         for r in res:
             payload = getattr(r, "payload", {}) or {}
@@ -144,7 +148,11 @@ class KBIndex:
             flt = Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=document_ids[0]))])
         else:
             flt = Filter(should=[FieldCondition(key="document_id", match=MatchValue(value=d)) for d in document_ids])
-        res = self.client.search(collection_name=self.c_chunks, query_vector=list(vector), limit=limit, query_filter=flt)
+        try:
+            res = self.client.search(collection_name=self.c_chunks, query_vector=list(vector), limit=limit, query_filter=flt)
+        except Exception:
+            # Collection may not exist yet; return no chunks
+            return []
         out: List[Dict[str, Any]] = []
         for r in res:
             payload = getattr(r, "payload", {}) or {}

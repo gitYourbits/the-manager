@@ -138,6 +138,8 @@ def run_query(request):
 	artist_id = str(user.id) if is_auth else ""
 	artist_name = (user.username or user.email) if is_auth else "Artist"
 	q = request.data.get("query", "")
+	if not isinstance(q, str) or not q.strip():
+		return JsonResponse({"error": "invalid_query", "detail": "'query' must be a non-empty string."}, status=400)
 	agentic = bool(request.data.get("agentic", False))
 	p = getattr(getattr(user, "persona", None), "data", {}) if is_auth else {}
 	from orchestrator.engine import orchestrate_answer

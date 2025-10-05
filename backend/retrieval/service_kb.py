@@ -23,14 +23,20 @@ def _count_tokens(text: str, model: Optional[str] = None) -> int:
 
 
 def _embed_query(text: str) -> List[float]:
-    vecs = OpenAIClient().embed(text or "")
-    return vecs[0] if vecs else []
+    try:
+        vecs = OpenAIClient().embed(text or "")
+        return vecs[0] if vecs else []
+    except Exception:
+        logger.exception("retrieval.embed_query failed; returning empty vector")
+        return []
 
 
 def target_documents(artist_id: Optional[str], query_text: str, top_n: int = 3, min_score: Optional[float] = None) -> List[Dict[str, Any]]:
     """Return top document candidates via description similarity (personal + global when artist_id present)."""
     kb = KBIndex()
     qvec = _embed_query(query_text)
+    if not qvec:
+        return []
     scopes: List[str] = [Document.SCOPE_GLOBAL]
     owner: Optional[str] = None
     if artist_id:
@@ -55,6 +61,8 @@ def select_chunks_for_docs(query_text: str, document_ids: Sequence[str], top_k: 
         return []
     kb = KBIndex()
     qvec = _embed_query(query_text)
+    if not qvec:
+        return []
     res = kb.search_chunks(document_ids=list(document_ids), vector=qvec, limit=top_k)
     # enrich from DB
     by_doc: Dict[str, Dict[int, DocChunk]] = {}
