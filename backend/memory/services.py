@@ -246,40 +246,40 @@ def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_li
 		qvec = []
 	if not qvec:
 		return {"blocks": [], "episodics": []}
-    cands = MemoryEntry.objects.filter(artist_id=artist_id).only("id","type","content","embedding_vector","salience_score","metadata","conversation_id").order_by("-created_at")[:300]
-    blocks: list[tuple[float, MemoryEntry]] = []
-    episodics: list[tuple[float, MemoryEntry]] = []
-    for m in cands:
-        vec = m.embedding_vector or compute_embedding_for_memory(m)
-        sim = _cosine(qvec, vec)
-        score = 0.7 * sim + 0.3 * (m.salience_score or 0.0)
-        if m.type == MemoryType.BLOCK:
-            blocks.append((score, m))
-        elif m.type == MemoryType.EPISODIC:
-            episodics.append((score, m))
-    blocks.sort(key=lambda x: x[0], reverse=True)
-    episodics.sort(key=lambda x: x[0], reverse=True)
-    top_blocks_list = [
-        {"id": str(m.id), "text": m.content, "score": s}
-        for s, m in blocks[:top_blocks]
-    ]
-    ep_pack: list[Dict[str, Any]] = []
-    # Always try to include current conversation episodic first, if present
-    if current_conversation_id:
-        for s, m in episodics:
-            if str(m.conversation_id or "") == str(current_conversation_id):
-                ep_pack.append({"id": str(m.id), "text": m.content, "score": s, "conversation_id": str(m.conversation_id) if m.conversation_id else None})
-                break
-    # Then add the best other episodic(s) by relevance (excluding current)
-    added = 0
-    for s, m in episodics:
-        if current_conversation_id and str(m.conversation_id or "") == str(current_conversation_id):
-            continue
-        ep_pack.append({"id": str(m.id), "text": m.content, "score": s, "conversation_id": str(m.conversation_id) if m.conversation_id else None})
-        added += 1
-        if added >= max(1, int(cross_ep_limit)):
-            break
-    return {"blocks": top_blocks_list, "episodics": ep_pack}
+	cands = MemoryEntry.objects.filter(artist_id=artist_id).only("id","type","content","embedding_vector","salience_score","metadata","conversation_id").order_by("-created_at")[:300]
+	blocks: list[tuple[float, MemoryEntry]] = []
+	episodics: list[tuple[float, MemoryEntry]] = []
+	for m in cands:
+		vec = m.embedding_vector or compute_embedding_for_memory(m)
+		sim = _cosine(qvec, vec)
+		score = 0.7 * sim + 0.3 * (m.salience_score or 0.0)
+		if m.type == MemoryType.BLOCK:
+			blocks.append((score, m))
+		elif m.type == MemoryType.EPISODIC:
+			episodics.append((score, m))
+	blocks.sort(key=lambda x: x[0], reverse=True)
+	episodics.sort(key=lambda x: x[0], reverse=True)
+	top_blocks_list = [
+		{"id": str(m.id), "text": m.content, "score": s}
+		for s, m in blocks[:top_blocks]
+	]
+	ep_pack: list[Dict[str, Any]] = []
+	# Always try to include current conversation episodic first, if present
+	if current_conversation_id:
+		for s, m in episodics:
+			if str(m.conversation_id or "") == str(current_conversation_id):
+				ep_pack.append({"id": str(m.id), "text": m.content, "score": s, "conversation_id": str(m.conversation_id) if m.conversation_id else None})
+				break
+	# Then add the best other episodic(s) by relevance (excluding current)
+	added = 0
+	for s, m in episodics:
+		if current_conversation_id and str(m.conversation_id or "") == str(current_conversation_id):
+			continue
+		ep_pack.append({"id": str(m.id), "text": m.content, "score": s, "conversation_id": str(m.conversation_id) if m.conversation_id else None})
+		added += 1
+		if added >= max(1, int(cross_ep_limit)):
+			break
+	return {"blocks": top_blocks_list, "episodics": ep_pack}
 
 
 def update_episodic_for_conversation(artist_id: str, conversation_id: str, new_query: str, evidence_texts: list[str], answer_text: str) -> MemoryEntry:
