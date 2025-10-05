@@ -57,35 +57,41 @@ class KBIndex:
 
     # ---- collections ----
     def ensure_collections(self) -> None:
+        import logging
+        logging.info(f"ensure_collections called for: {self.c_descriptions}, {self.c_chunks}")
         for name in (self.c_descriptions, self.c_chunks):
             self._ensure_collection(name)
+        logging.info(f"ensure_collections completed successfully")
 
     def _ensure_collection(self, name: str) -> None:
         """Ensure collection exists with correct vector dimension.
         
         If collection exists but has wrong dimension, recreate it.
         """
+        import logging
         try:
             existing = self.client.get_collection(name)
             if existing:
                 # Check if dimensions match
                 existing_dim = existing.config.params.vectors.size
                 if existing_dim != self.dim:
-                    import logging
                     logging.warning(
                         f"Qdrant collection {name} has wrong dimension "
                         f"(existing={existing_dim}, expected={self.dim}). Recreating..."
                     )
                     self.client.delete_collection(name)
                 else:
+                    logging.info(f"Qdrant collection {name} already exists with correct dim={self.dim}")
                     return  # Collection exists with correct dim
-        except Exception:
-            pass
+        except Exception as e:
+            logging.info(f"Qdrant collection {name} doesn't exist yet: {e}. Creating...")
         
+        logging.info(f"Creating Qdrant collection {name} with dim={self.dim}")
         self.client.recreate_collection(
             collection_name=name,
             vectors_config=VectorParams(size=self.dim, distance=Distance.COSINE),
         )
+        logging.info(f"Qdrant collection {name} created successfully")
 
     # ---- upsert ----
     def upsert_description(
@@ -212,8 +218,10 @@ class KBIndex:
                 limit=limit,
                 query_filter=flt,
             )
-        except Exception:
+        except Exception as e:
             # Collection may not exist yet or Qdrant not ready; treat as no results
+            import logging
+            logging.warning(f"search_descriptions failed: {e}. Returning empty results. Collection: {self.c_descriptions}")
             return []
         
         out: List[Dict[str, Any]] = []

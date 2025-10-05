@@ -202,7 +202,7 @@ def ingest_global(file_bytes: bytes = b"", metadata: Optional[Dict[str, Any]] = 
                 vector=vec_c,
             )
         doc.status = Document.STATUS_INDEXED
-        doc.save(update_fields=["description", "status", "updated_at"])
+        doc.save(update_fields=["description", "description_tokens", "status", "updated_at"])
     return str(doc.id)
 
 
@@ -282,7 +282,7 @@ def ingest_personal(artist_id: str, file_bytes: bytes = b"", metadata: Optional[
                 vector=vec_c,
             )
         doc.status = Document.STATUS_INDEXED
-        doc.save(update_fields=["description", "status", "updated_at"])
+        doc.save(update_fields=["description", "description_tokens", "status", "updated_at"])
     return str(doc.id)
 
 
