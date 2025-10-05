@@ -232,11 +232,11 @@ def persist_block(artist_id: str, content: str, conversation_id: str | None = No
 
 
 def get_memory_pack(artist_id: str, query: str, top_blocks: int = 5, cross_ep_limit: int = 1, current_conversation_id: str | None = None) -> Dict[str, Any]:
-    """Return top BLOCK memories and episodic summaries relevant to the query.
+	"""Return top BLOCK memories and episodic summaries relevant to the query.
 
-    - Select top-k BLOCK by similarity × salience
-    - Include top episodic summary overall; optionally include a cross-chat episodic
-    """
+	- Select top-k BLOCK by similarity × salience
+	- Include top episodic summary overall; optionally include a cross-chat episodic
+	"""
 	client = OpenAIClient()
 	try:
 		vecs = client.embed(query or "")
