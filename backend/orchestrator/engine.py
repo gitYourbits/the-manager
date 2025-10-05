@@ -299,7 +299,7 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
     system_prompt = build_system_prompt(artist_name, persona)
 
     # Retrieve evidence via Qdrant
-    yield "__STATUS__:Retrieving documents…"
+    yield "__STATUS__:Searching knowledge base…"
     logger.info("orchestrate_stream | calling target_documents with artist_id=%s, canonical=%s", artist_id, canonical)
     try:
         docs = target_documents(artist_id or None, canonical, top_n=3)
@@ -308,6 +308,10 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
         logger.error("orchestrate_stream | target_documents failed: %s", str(e))
         docs = []
     doc_ids = [d.get("document_id") for d in docs]
+    
+    if doc_ids:
+        yield "__STATUS__:Loading document content…"
+    
     if intent == "rewrite_transform_document" or needs_full_document:
         from docs.models import DocChunk
         all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
@@ -325,8 +329,12 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
             for ch in all_chunks_qs
         ]
     else:
-        yield "__STATUS__:Selecting relevant context…"
+        if doc_ids:
+            yield "__STATUS__:Selecting relevant sections…"
         chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
+    
+    if chunks:
+        yield "__STATUS__:Preparing context…"
     budgets = allocate()
     total_budget = budgets["total"]
     evidence_budget = budgets["evidence"]
