@@ -158,6 +158,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         # Fetch all chunks for doc_ids in ordinal order from DB
         from docs.models import DocChunk
         all_chunks_qs = DocChunk.objects.filter(document_id__in=doc_ids).order_by("document_id", "ordinal")
+        logger.info("orchestrate | fetching full chunks from DB for doc_ids=%s", doc_ids)
         all_chunks = [
             {
                 "document_id": str(ch.document_id),
@@ -172,6 +173,7 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
             for ch in all_chunks_qs
         ]
         chunks = all_chunks
+        logger.info("orchestrate | fetched %d chunks from DB", len(chunks))
     else:
         chunks = select_chunks_for_docs(canonical, doc_ids, top_k=16)
     # Budget management
@@ -179,7 +181,9 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     total_budget = budgets["total"]
     evidence_budget = budgets["evidence"]
     titles = {str(d.id): d.title for d in Document.objects.filter(id__in=doc_ids)} if doc_ids else {}
+    logger.info("orchestrate | calling materialize_context with %d chunks, budget=%d", len(chunks), evidence_budget)
     context_text, used_chunks = materialize_context(chunks, titles, evidence_budget, needs_full_document)
+    logger.info("orchestrate | materialized context_len=%d chars, used_chunks=%d", len(context_text), len(used_chunks))
 
     mem_text = ""
     if memories:
