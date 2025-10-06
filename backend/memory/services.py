@@ -347,26 +347,62 @@ def extract_blocks_and_persist(artist_id: str, conversation_id: str | None, quer
     """Extract significant user requests, decisions, and actions from a Q&A turn and persist BLOCK memories.
 
     Uses the LLM to extract key events from BOTH user query and assistant answer.
+    Special handling for user corrections - these get higher importance scores.
     """
     if not answer_text and not query_text:
         return []
+    
+    # Detect if this is a correction/challenge by the user
+    q_lower = (query_text or "").lower()
+    correction_signals = [
+        "that doesn't make sense", "that's wrong", "why would i", "why would me",
+        "read again", "understand properly", "reconsider", "you're wrong",
+        "that's not right", "no, i mean", "but i", "actually i", "i don't want",
+        "i didn't ask for", "i asked for", "i said", "i meant"
+    ]
+    is_correction = any(sig in q_lower for sig in correction_signals)
+    
     client = OpenAIClient()
-    prompt = (
-        "Extract up to " + str(max_blocks) + " significant events from this conversation turn. Include:\n"
-        "- User requests/actions (e.g., 'User asked to rewrite contract', 'User requested royalty increase to 15%')\n"
-        "- System actions (e.g., 'Provided full contract rewrite', 'Summarized key terms')\n"
-        "- Decisions or key facts mentioned\n"
-        "Be specific and actionable. One-line bullets. If none, return empty.\n\n"
-        f"User Query:\n{query_text or 'N/A'}\n\n"
-        f"Assistant Answer:\n{(answer_text or '')[:1500]}"
+    
+    # Enhanced prompt for corrections
+    if is_correction:
+        prompt = (
+            "⚠️ CORRECTION DETECTED: The user is challenging/correcting the assistant's previous answer.\n"
+            "Extract up to " + str(max_blocks) + " significant events, EMPHASIZING:\n"
+            "- What the user is correcting/challenging (e.g., 'User corrected: they want to PAY LESS to producer, not more')\n"
+            "- The misunderstanding that occurred (e.g., 'Assistant misunderstood payment direction in Producer Agreement')\n"
+            "- User's clarified intent or perspective\n"
+            "- System's corrected understanding or action\n"
+            "Be specific and capture the nature of the correction. One-line bullets.\n\n"
+            f"User Query (CORRECTION):\n{query_text or 'N/A'}\n\n"
+            f"Assistant Answer:\n{(answer_text or '')[:1500]}"
+        )
+    else:
+        prompt = (
+            "Extract up to " + str(max_blocks) + " significant events from this conversation turn. Include:\n"
+            "- User requests/actions (e.g., 'User asked to rewrite contract', 'User requested royalty increase to 15%')\n"
+            "- System actions (e.g., 'Provided full contract rewrite', 'Summarized key terms')\n"
+            "- Decisions or key facts mentioned\n"
+            "Be specific and actionable. One-line bullets. If none, return empty.\n\n"
+            f"User Query:\n{query_text or 'N/A'}\n\n"
+            f"Assistant Answer:\n{(answer_text or '')[:1500]}"
+        )
+    
+    text = client.generate(
+        system_prompt="Extract concise event bullets covering both user requests and system actions. Prioritize corrections and clarifications.",
+        user_prompt=prompt
     )
-    text = client.generate(system_prompt="Extract concise event bullets covering both user requests and system actions.", user_prompt=prompt)
     bullets = [b.strip("- ") for b in (text or "").splitlines() if b.strip()]
     out: list[MemoryEntry] = []
+    
+    # Corrections get higher importance score to ensure future retrieval
+    importance = 0.9 if is_correction else 0.7
+    logger.info("memory.extract_blocks | is_correction=%s importance=%s bullets=%s", is_correction, importance, len(bullets))
+    
     for b in bullets[:max_blocks]:
         if not b:
             continue
-        out.append(persist_block(artist_id, b, conversation_id=conversation_id, importance=0.7))
+        out.append(persist_block(artist_id, b, conversation_id=conversation_id, importance=importance))
     return out
 
 

@@ -31,6 +31,67 @@ def get_relevant_memories(artist_id: str, query: str, limit: int = 5) -> List[Di
     return [{"id": str(m.id), "text": m.content, "salience": m.salience_score} for m in qs]
 
 
+def _detect_correction_signal(query: str) -> bool:
+    """Detect if user is challenging/correcting the assistant's previous answer.
+    
+    Returns True if query contains correction/challenge phrases that indicate
+    the assistant should re-examine its previous response.
+    """
+    q = (query or "").strip().lower()
+    
+    # Explicit correction signals
+    correction_phrases = [
+        "that doesn't make sense",
+        "that's wrong",
+        "that is wrong",
+        "why would i",
+        "why would me",
+        "read again",
+        "read the",
+        "understand properly",
+        "understand it",
+        "read it again",
+        "look at it again",
+        "reconsider",
+        "think again",
+        "you're wrong",
+        "you are wrong",
+        "that's not right",
+        "that is not right",
+        "no, i mean",
+        "but i",
+        "actually i",
+        "i don't want",
+        "i didn't ask for",
+        "i asked for",
+        "i said",
+        "i meant",
+    ]
+    
+    return any(phrase in q for phrase in correction_phrases)
+
+
+def _extract_recent_doc_ids_from_memories(memories: List[Dict[str, Any]]) -> List[str]:
+    """Extract document IDs mentioned in recent memories.
+    
+    This helps provide context for vague follow-up queries by retrieving
+    documents that were recently discussed.
+    """
+    doc_ids = []
+    for mem in memories:
+        text = mem.get("text", "")
+        # Look for document citations like [Doc: Title] or document references
+        # This is a simple heuristic; could be enhanced with regex
+        if "[Doc:" in text or "document" in text.lower() or "contract" in text.lower():
+            # Try to find associated document_id in memory metadata if available
+            # For now, we'll rely on a more robust mechanism: query retrieval logs
+            pass
+    
+    # Alternative: Query recent retrieval logs for this artist
+    # This is more reliable than parsing memory text
+    return doc_ids
+
+
 def _should_clarify(query: str, intent: str, context_text: str, memories: List[Dict[str, Any]]) -> bool:
     """Only clarify for truly vague/ambiguous queries that need context.
     
@@ -143,6 +204,32 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
     except Exception:
         pass
 
+    # CORRECTION DETECTION: Check if user is challenging the previous answer
+    is_correction = _detect_correction_signal(raw_query)
+    logger.info("orchestrate | correction_detected=%s", is_correction)
+    
+    # SMART CONTEXT RETRIEVAL: For vague follow-ups or corrections, find recently discussed documents
+    recent_doc_ids = []
+    if is_correction or intent in ["info", "meta"]:
+        # Look for documents cited in recent memories or retrieval logs
+        if conversation_id:
+            # Get recent retrieval logs from this conversation
+            recent_logs = RetrievalLog.objects.filter(
+                conversation_id=conversation_id
+            ).order_by("-created_at")[:5]
+            for log in recent_logs:
+                if log.doc_ids:
+                    try:
+                        log_doc_ids = json.loads(log.doc_ids) if isinstance(log.doc_ids, str) else log.doc_ids
+                        if isinstance(log_doc_ids, list):
+                            recent_doc_ids.extend(log_doc_ids)
+                    except Exception:
+                        pass
+        # Deduplicate and limit
+        recent_doc_ids = list(dict.fromkeys(recent_doc_ids))[:3]
+        if recent_doc_ids:
+            logger.info("orchestrate | found recent_doc_ids from conversation history: %s", recent_doc_ids)
+    
     logger.info("orchestrate | reached target_documents section")
     # Qdrant-based targeting and chunk selection
     logger.info("orchestrate | calling target_documents with artist_id=%s, canonical=%s", artist_id, canonical)
@@ -153,6 +240,23 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         logger.error("orchestrate | target_documents failed: %s", str(e))
         docs = []
     doc_ids = [d.get("document_id") for d in docs]
+    
+    # FORCE FULL CONTEXT FOR CORRECTIONS: Include recently discussed documents
+    if is_correction and recent_doc_ids:
+        logger.info("orchestrate | correction mode: merging recent_doc_ids into doc_ids")
+        doc_ids = list(dict.fromkeys(recent_doc_ids + doc_ids))[:3]
+        # Fetch document metadata for these IDs
+        if doc_ids:
+            recent_docs_qs = Document.objects.filter(id__in=doc_ids)
+            docs = [
+                {
+                    "document_id": str(d.id),
+                    "title": d.title,
+                    "score": 1.0,
+                }
+                for d in recent_docs_qs
+            ]
+            logger.info("orchestrate | correction mode: updated docs to %s", [d.get("title", "unknown") for d in docs])
     # For rewrite intent or when full document context is needed, prefer ordered full-chunk materialization
     if intent == "rewrite_transform_document" or needs_full_document:
         # Fetch all chunks for doc_ids in ordinal order from DB
@@ -204,12 +308,24 @@ def orchestrate_answer(artist_id: str, artist_name: str, raw_query: str, persona
         if mem_lines:
             mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 
+    # Add correction instruction if user is challenging the previous answer
+    correction_instruction = ""
+    if is_correction:
+        correction_instruction = (
+            "\n\n⚠️ IMPORTANT: The user is challenging your previous answer. "
+            "Re-examine the evidence carefully. Check if you:\n"
+            "- Confused who pays whom in a financial relationship\n"
+            "- Misunderstood the user's perspective or interests\n"
+            "- Made assumptions that don't align with the evidence\n"
+            "Acknowledge the correction and provide a corrected analysis.\n"
+        )
+    
     user_prompt = (
-        f"Query: {canonical}\n\n"
+        f"Query: {canonical}{correction_instruction}\n\n"
         f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
-        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
+        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}{correction_instruction}"
     )
-    logger.info("orchestrate | user_prompt_len=%d, context_included=%s", len(user_prompt), bool(context_text))
+    logger.info("orchestrate | user_prompt_len=%d, context_included=%s, correction_mode=%s", len(user_prompt), bool(context_text), is_correction)
 
     # Clarifier path for vague/under-specified queries when evidence is empty
     try:
@@ -298,6 +414,32 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
 
     system_prompt = build_system_prompt(artist_name, persona)
 
+    # CORRECTION DETECTION: Check if user is challenging the previous answer
+    is_correction = _detect_correction_signal(raw_query)
+    logger.info("orchestrate_stream | correction_detected=%s", is_correction)
+    
+    # SMART CONTEXT RETRIEVAL: For vague follow-ups or corrections, find recently discussed documents
+    recent_doc_ids = []
+    if is_correction or intent in ["info", "meta"]:
+        # Look for documents cited in recent memories or retrieval logs
+        if conversation_id:
+            # Get recent retrieval logs from this conversation
+            recent_logs = RetrievalLog.objects.filter(
+                conversation_id=conversation_id
+            ).order_by("-created_at")[:5]
+            for log in recent_logs:
+                if log.doc_ids:
+                    try:
+                        log_doc_ids = json.loads(log.doc_ids) if isinstance(log.doc_ids, str) else log.doc_ids
+                        if isinstance(log_doc_ids, list):
+                            recent_doc_ids.extend(log_doc_ids)
+                    except Exception:
+                        pass
+        # Deduplicate and limit
+        recent_doc_ids = list(dict.fromkeys(recent_doc_ids))[:3]
+        if recent_doc_ids:
+            logger.info("orchestrate_stream | found recent_doc_ids from conversation history: %s", recent_doc_ids)
+
     # Retrieve evidence via Qdrant
     yield "__STATUS__:Searching knowledge base…"
     logger.info("orchestrate_stream | calling target_documents with artist_id=%s, canonical=%s", artist_id, canonical)
@@ -308,6 +450,23 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
         logger.error("orchestrate_stream | target_documents failed: %s", str(e))
         docs = []
     doc_ids = [d.get("document_id") for d in docs]
+    
+    # FORCE FULL CONTEXT FOR CORRECTIONS: Include recently discussed documents
+    if is_correction and recent_doc_ids:
+        logger.info("orchestrate_stream | correction mode: merging recent_doc_ids into doc_ids")
+        doc_ids = list(dict.fromkeys(recent_doc_ids + doc_ids))[:3]
+        # Fetch document metadata for these IDs
+        if doc_ids:
+            recent_docs_qs = Document.objects.filter(id__in=doc_ids)
+            docs = [
+                {
+                    "document_id": str(d.id),
+                    "title": d.title,
+                    "score": 1.0,
+                }
+                for d in recent_docs_qs
+            ]
+            logger.info("orchestrate_stream | correction mode: updated docs to %s", [d.get("title", "unknown") for d in docs])
     
     if doc_ids:
         yield "__STATUS__:Loading document content…"
@@ -359,10 +518,22 @@ def orchestrate_answer_stream(artist_id: str, artist_name: str, raw_query: str, 
         if mem_lines:
             mem_text = "\n\nRelevant personal memories (use only if truly relevant):\n" + "\n".join(mem_lines)
 
+    # Add correction instruction if user is challenging the previous answer
+    correction_instruction = ""
+    if is_correction:
+        correction_instruction = (
+            "\n\n⚠️ IMPORTANT: The user is challenging your previous answer. "
+            "Re-examine the evidence carefully. Check if you:\n"
+            "- Confused who pays whom in a financial relationship\n"
+            "- Misunderstood the user's perspective or interests\n"
+            "- Made assumptions that don't align with the evidence\n"
+            "Acknowledge the correction and provide a corrected analysis.\n"
+        )
+    
     user_prompt = (
-        f"Query: {canonical}\n\n"
+        f"Query: {canonical}{correction_instruction}\n\n"
         f"Use the evidence below only if relevant. Cite [Doc: Title] where used.\n\n"
-        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}"
+        f"Evidence:\n{context_text}{mem_text}" if context_text or mem_text else f"Query: {canonical}{correction_instruction}"
     )
 
     # Clarifier for streaming as well
